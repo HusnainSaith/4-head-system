@@ -1,6 +1,9 @@
 import { useMemo, useState } from "react";
 import { ArrowUpRight, Landmark, Users } from "lucide-react";
 import { toast } from "sonner";
+import { useSelector } from "react-redux";
+import { selectUserRole } from "@/features/auth/authSlice";
+import { Role } from "@/types/enums";
 import { DataTable, type DataTableColumn } from "@/components/common/DataTable";
 import { ErrorState } from "@/components/common/ErrorState";
 import { PageHeader } from "@/components/common/PageHeader";
@@ -38,6 +41,8 @@ import {
   useGetInvestorLedgerQuery,
   useListInvestorsQuery,
   useRecordInvestorTransactionMutation,
+  useUpdateInvestorTransactionMutation,
+  useDeleteInvestorTransactionMutation,
 } from "../investmentsApi";
 import type {
   Investor,
@@ -69,12 +74,21 @@ const increases = (type: string) =>
     "manual_profit",
     "farm_transfer",
   ].includes(type);
+const actionFor = (type: string): InvestorAccountAction =>
+  type === "manual_profit" ? "profit" : type === "manual_loss" ? "loss" :
+  type === "farm_transfer" ? "farm_transfer" :
+  ["capital_withdrawal", "capital_refund"].includes(type) ? "withdrawal" : "deposit";
 
 export function InvestmentsPage() {
+  const canManage = useSelector(selectUserRole) === Role.OWNER;
   const investors = useListInvestorsQuery();
   const [selectedId, setSelectedId] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
   const [transactionOpen, setTransactionOpen] = useState(false);
+  const [editing, setEditing] = useState<InvestorAccountTransaction | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<InvestorAccountTransaction | null>(null);
+  const [update, updateState] = useUpdateInvestorTransactionMutation();
+  const [remove, deleteState] = useDeleteInvestorTransactionMutation();
   const [createInvestor, createState] = useCreateInvestorMutation();
   const [record, recordState] = useRecordInvestorTransactionMutation();
   const items = investors.data?.data.items ?? [];
@@ -143,8 +157,15 @@ export function InvestmentsPage() {
         header: "Reference",
         cell: (row) => row.reference ?? "—",
       },
+      ...(canManage ? [{
+        id: "actions", header: "Actions",
+        cell: (row: InvestorAccountTransaction) => <div className="flex gap-2">
+          <Button size="sm" variant="outline" onClick={() => { setEditing(row); setTransactionOpen(true); }}>Update</Button>
+          <Button size="sm" variant="destructive" onClick={() => setPendingDelete(row)}>Delete</Button>
+        </div>,
+      }] : []),
     ],
-    [],
+    [canManage],
   );
 
   if (investors.isLoading) return <PageSkeleton rows={6} />;
@@ -203,7 +224,7 @@ export function InvestmentsPage() {
             ))}
           </SelectContent>
         </Select>
-        <Button disabled={!selected} onClick={() => setTransactionOpen(true)}>
+        <Button disabled={!selected} onClick={() => { setEditing(null); setTransactionOpen(true); }}>
           Add transaction
         </Button>
       </div>
@@ -299,29 +320,53 @@ export function InvestmentsPage() {
         }}
       />
       <TransactionDialog
-        key={`${selected?.id}-${transactionOpen}`}
+        key={`${selected?.id}-${transactionOpen}-${editing?.id}`}
+        editing={editing}
         open={transactionOpen}
         investor={selected}
         currentBalance={Number(
           items.find((item) => item.id === selected?.id)?.accountBalance ?? 0,
         )}
-        loading={recordState.isLoading}
+        loading={recordState.isLoading || updateState.isLoading}
         onClose={() => setTransactionOpen(false)}
         onSubmit={async (body) => {
           if (!selected) return;
           try {
-            await record({
+            const args = {
               id: selected.id,
               partyId: selected.partyId,
               body,
-            }).unwrap();
-            toast.success("Investor transaction recorded");
+            };
+            if (editing) await update({ ...args, transactionId: editing.id }).unwrap();
+            else await record(args).unwrap();
+            toast.success(editing ? "Investor transaction updated" : "Investor transaction recorded");
             setTransactionOpen(false);
           } catch (error) {
             toast.error(getApiErrorMessage(error));
           }
         }}
       />
+      <Dialog open={Boolean(pendingDelete)} onOpenChange={(value) => { if (!value && !deleteState.isLoading) setPendingDelete(null); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete investor transaction?</DialogTitle>
+            <DialogDescription>
+              Delete {money.format(Number(pendingDelete?.amount ?? 0))} dated {pendingDelete?.transactionDate}?
+              Its effects on investor balances, cash or bank, farm payables and profit will be reversed. Audit history is retained.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" disabled={deleteState.isLoading} onClick={() => setPendingDelete(null)}>Cancel</Button>
+            <Button variant="destructive" disabled={deleteState.isLoading} onClick={async () => {
+              if (!selected || !pendingDelete) return;
+              try {
+                await remove({ id: selected.id, transactionId: pendingDelete.id, partyId: selected.partyId }).unwrap();
+                toast.success("Investor transaction deleted"); setPendingDelete(null);
+              } catch (error) { toast.error(getApiErrorMessage(error)); }
+            }}>{deleteState.isLoading ? "Deleting..." : "Confirm delete"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </PageContainer>
   );
 }
@@ -431,7 +476,9 @@ function TransactionDialog({
   loading,
   onClose,
   onSubmit,
+  editing,
 }: {
+  editing?: InvestorAccountTransaction | null;
   open: boolean;
   investor: Investor | null;
   currentBalance: number;
@@ -439,15 +486,19 @@ function TransactionDialog({
   onClose: () => void;
   onSubmit: (body: RecordInvestorTransaction) => Promise<void>;
 }) {
-  const [action, setAction] = useState<InvestorAccountAction>("deposit");
-  const [departmentId, setDepartmentId] = useState("");
-  const [farmPartyId, setFarmPartyId] = useState("");
-  const [amount, setAmount] = useState("");
-  const [date, setDate] = useState(today());
-  const [method, setMethod] = useState<"cash" | "bank">("cash");
-  const [account, setAccount] = useState<PaymentAccountSelection>({});
-  const [reference, setReference] = useState("");
-  const [notes, setNotes] = useState("");
+  const [action, setAction] = useState<InvestorAccountAction>(editing ? actionFor(editing.transactionType) : "deposit");
+  const [departmentId, setDepartmentId] = useState(editing?.departmentId ?? "");
+  const [farmPartyId, setFarmPartyId] = useState(editing?.farmPartyId ?? "");
+  const [amount, setAmount] = useState(editing?.amount ?? "");
+  const [date, setDate] = useState(editing?.transactionDate.slice(0, 10) ?? today());
+  const [method, setMethod] = useState<"cash" | "bank">(editing?.paymentMethod ?? "cash");
+  const [account, setAccount] = useState<PaymentAccountSelection>(editing ? {
+    cashAccountId: editing.cashAccountId ?? undefined, bankAccountId: editing.bankAccountId ?? undefined,
+    bankTransactionMethod: editing.bankTransactionMethod ?? undefined,
+    chequeNumber: editing.chequeNumber ?? undefined, appReference: editing.appReference ?? undefined,
+  } : {});
+  const [reference, setReference] = useState(editing?.reference ?? "");
+  const [notes, setNotes] = useState(editing?.notes ?? "");
   const departments = useListDepartmentsQuery(undefined, { skip: !open });
   const farms = useListPartiesQuery(
     { page: 1, limit: 100, type: PartyType.FARM },
@@ -466,12 +517,13 @@ function TransactionDialog({
         ));
   const decreases = action === "withdrawal" || action === "loss";
   const amountNumber = Number(amount);
+  const balanceWithoutOriginal = currentBalance - (editing ? (increases(editing.transactionType) ? 1 : -1) * Number(editing.amount) : 0);
   const valid = Boolean(
     departmentId &&
     date &&
     amountNumber > 0 &&
     accountValid &&
-    (!decreases || amountNumber <= currentBalance) &&
+    (!decreases || amountNumber <= balanceWithoutOriginal) &&
     (action !== "farm_transfer" || farmPartyId),
   );
   const actions: Array<{ value: InvestorAccountAction; label: string }> = [
@@ -489,12 +541,18 @@ function TransactionDialog({
     <Dialog open={open} onOpenChange={(value) => !value && onClose()}>
       <DialogContent className="max-w-2xl">
         <DialogHeader>
-          <DialogTitle>New account transaction</DialogTitle>
+          <DialogTitle>{editing ? "Update account transaction" : "New account transaction"}</DialogTitle>
           <DialogDescription>
             Current balance: {money.format(currentBalance)}. Every entry is
             posted to the general ledger and cannot silently overwrite history.
           </DialogDescription>
         </DialogHeader>
+        {action === "profit" && (
+          <p className="text-sm text-muted-foreground">
+            Adds this amount to the investor balance and deducts it from the selected
+            department’s net profit on the transaction date. Cash changes only when paid.
+          </p>
+        )}
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-2">
             <Label>Action</Label>
@@ -555,14 +613,14 @@ function TransactionDialog({
             <Input
               type="number"
               min="0.01"
-              max={decreases ? currentBalance : undefined}
+              max={decreases ? balanceWithoutOriginal : undefined}
               step="0.01"
               value={amount}
               onChange={(event) => setAmount(event.target.value)}
             />
             {decreases ? (
               <p className="text-xs text-muted-foreground">
-                Maximum: {money.format(currentBalance)}
+                Maximum: {money.format(balanceWithoutOriginal)}
               </p>
             ) : null}
           </div>
@@ -642,7 +700,7 @@ function TransactionDialog({
               })
             }
           >
-            {loading ? "Recording..." : "Record transaction"}
+            {loading ? "Saving..." : editing ? "Save changes" : "Record transaction"}
           </Button>
         </DialogFooter>
       </DialogContent>

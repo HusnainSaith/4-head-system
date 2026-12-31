@@ -26,7 +26,7 @@ export interface Investor {
   notes?: string | null;
 }
 
-export interface InvestorAccountTransaction {
+export interface InvestorAccountTransaction extends PaymentAccountSelection {
   id: string;
   investorId: string;
   departmentId: string;

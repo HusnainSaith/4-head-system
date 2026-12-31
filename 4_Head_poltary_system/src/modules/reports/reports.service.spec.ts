@@ -150,6 +150,7 @@ describe('ReportsService department profit and loss', () => {
   it('includes the whole selected day by using the next day as an exclusive end', async () => {
     const repository = {
       sumExternalSales: jest.fn().mockResolvedValue(100),
+      sumConsolidatedCogs: jest.fn().mockResolvedValue(40),
       sumInternalTransferRevenue: jest.fn().mockResolvedValue(0),
       sumLedgerAccount: jest.fn().mockResolvedValue(0),
     } as unknown as jest.Mocked<ReportsRepository>;

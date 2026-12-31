@@ -9,11 +9,18 @@ import type {
 } from "./types";
 
 const invalidates = [
+  { type: "Party" as const },
+  { type: "PartyStatement" as const },
   { type: "Investment" as const, id: "LIST" },
   { type: "Account" as const, id: "SUMMARY" },
   { type: "Account" as const, id: "CASH" },
   { type: "Account" as const, id: "BANK" },
   { type: "DepartmentBalance" as const, id: "LIST" },
+  { type: "ConsolidatedReport" as const },
+  { type: "BrokerageReport" as const, id: "PROFIT_LOSS" },
+  { type: "SupplyReport" as const, id: "PROFIT_LOSS" },
+  { type: "WastageReport" as const, id: "PROFIT_LOSS" },
+  { type: "ShopReport" as const, id: "PROFIT_LOSS" },
 ];
 
 export const investmentsApi = apiSlice.injectEndpoints({
@@ -52,6 +59,22 @@ export const investmentsApi = apiSlice.injectEndpoints({
         ...invalidates,
       ],
     }),
+    updateInvestorTransaction: builder.mutation<InvestorTransactionResponse,
+      { id: string; transactionId: string; partyId: string; body: RecordInvestorTransaction }>({
+      query: ({ id, transactionId, body }) => ({ url: `/investors/${id}/transactions/${transactionId}`, method: "PATCH", body }),
+      invalidatesTags: (_result, _error, { id, partyId }) => [
+        { type: "Investment", id }, { type: "Party", id: partyId },
+        { type: "PartyStatement", id: partyId }, ...invalidates,
+      ],
+    }),
+    deleteInvestorTransaction: builder.mutation<{ data: { deleted: boolean } },
+      { id: string; transactionId: string; partyId: string }>({
+      query: ({ id, transactionId }) => ({ url: `/investors/${id}/transactions/${transactionId}`, method: "DELETE" }),
+      invalidatesTags: (_result, _error, { id, partyId }) => [
+        { type: "Investment", id }, { type: "Party", id: partyId },
+        { type: "PartyStatement", id: partyId }, ...invalidates,
+      ],
+    }),
   }),
 });
 
@@ -60,4 +83,6 @@ export const {
   useCreateInvestorMutation,
   useGetInvestorLedgerQuery,
   useRecordInvestorTransactionMutation,
+  useUpdateInvestorTransactionMutation,
+  useDeleteInvestorTransactionMutation,
 } = investmentsApi;

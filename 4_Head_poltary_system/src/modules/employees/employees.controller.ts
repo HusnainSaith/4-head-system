@@ -23,6 +23,7 @@ import { CreateEmployeeDto } from './dto/create-employee.dto';
 import { UpdateEmployeeDto } from './dto/update-employee.dto';
 import { CreateAdvanceDto } from './dto/create-advance.dto';
 import { CreateBonusDto } from './dto/create-bonus.dto';
+import { UpdatePayrollDto } from './dto/update-payroll.dto';
 import { RunPayrollDto } from './dto/run-payroll.dto';
 import { MarkSalaryPaymentDto } from './dto/mark-salary-payment.dto';
 import { ConfirmAdvanceDto } from './dto/confirm-advance.dto';
@@ -84,6 +85,15 @@ export class EmployeesController {
   @ApiOperation({ summary: 'Reactivate a deactivated employee record' })
   async activate(@Param('id') id: string) {
     return this.employeesService.activate(id);
+  }
+
+  @Post('employees/:id/payment-account')
+  @Roles(RoleEnum.OWNER, RoleEnum.ACCOUNTANT)
+  @ApiOperation({
+    summary: 'Enable an independent employee pay/receive account',
+  })
+  enablePaymentAccount(@Param('id') id: string) {
+    return this.employeesService.enablePaymentAccount(id);
   }
 
   @Get('employees/:id/advances')
@@ -202,6 +212,25 @@ export class EmployeesController {
       employeeId,
       bonusId,
       null,
+      (req as any).user.id,
+    );
+  }
+
+  @Patch('employees/:id/payroll/:runId')
+  @Roles(RoleEnum.OWNER, RoleEnum.ACCOUNTANT)
+  @ApiOperation({
+    summary: 'Update an existing monthly payroll without moving cash',
+  })
+  updatePayroll(
+    @Param('id') employeeId: string,
+    @Param('runId') runId: string,
+    @Body() dto: UpdatePayrollDto,
+    @Req() req: Request,
+  ) {
+    return this.employeesService.updatePayroll(
+      employeeId,
+      runId,
+      dto,
       (req as any).user.id,
     );
   }

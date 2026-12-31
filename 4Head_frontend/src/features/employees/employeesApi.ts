@@ -32,12 +32,33 @@ export const employeesApi = apiSlice.injectEndpoints({
       query: (id) => `/employees/${id}`,
       providesTags: (_r, _e, id) => [{ type: "Employee", id }],
     }),
+    enableEmployeePaymentAccount: builder.mutation<
+      ApiResponse<{ partyId: string }>,
+      string
+    >({
+      query: (id) => ({
+        url: "/employees/" + id + "/payment-account",
+        method: "POST",
+      }),
+      invalidatesTags: (_r, _e, id) => [
+        "SalaryAccount",
+        "SalaryRun",
+        "PartyStatement",
+        { type: "Employee", id },
+        { type: "Employee", id: "LIST" },
+        { type: "Party", id: "LIST" },
+      ],
+    }),
     createEmployee: builder.mutation<
       ApiResponse<Employee>,
       CreateEmployeeRequest
     >({
       query: (body) => ({ url: "/employees", method: "POST", body }),
-      invalidatesTags: [{ type: "Employee", id: "LIST" }],
+      invalidatesTags: [
+        { type: "Employee", id: "LIST" },
+        "Party",
+        "PartyStatement",
+      ],
     }),
     updateEmployee: builder.mutation<
       ApiResponse<Employee>,
@@ -94,6 +115,11 @@ export const employeesApi = apiSlice.injectEndpoints({
         body,
       }),
       invalidatesTags: (_r, _e, { employeeId }) => [
+        "Party",
+        "PartyStatement",
+        "DepartmentBalance",
+        "SalaryRun",
+        { type: "SalaryAccount", id: employeeId },
         { type: "EmployeeAdvance", id: employeeId },
         "Account",
       ],
@@ -107,6 +133,11 @@ export const employeesApi = apiSlice.injectEndpoints({
         method: "DELETE",
       }),
       invalidatesTags: (_r, _e, { employeeId }) => [
+        "Party",
+        "PartyStatement",
+        "DepartmentBalance",
+        "SalaryRun",
+        { type: "SalaryAccount", id: employeeId },
         { type: "EmployeeAdvance", id: employeeId },
         "Account",
       ],
@@ -125,6 +156,12 @@ export const employeesApi = apiSlice.injectEndpoints({
         body,
       }),
       invalidatesTags: (_r, _e, { employeeId }) => [
+        { type: "Employee", id: employeeId },
+        "Party",
+        "PartyStatement",
+        "DepartmentBalance",
+        "SalaryRun",
+        { type: "SalaryAccount", id: employeeId },
         { type: "EmployeeAdvance", id: employeeId },
         "Account",
       ],
@@ -143,6 +180,9 @@ export const employeesApi = apiSlice.injectEndpoints({
         body,
       }),
       invalidatesTags: (_r, _e, { employeeId }) => [
+        "Party",
+        "PartyStatement",
+        "DepartmentBalance",
         { type: "EmployeeBonus", id: employeeId },
         "SalaryRun",
         { type: "SalaryAccount", id: employeeId },
@@ -163,6 +203,9 @@ export const employeesApi = apiSlice.injectEndpoints({
         body,
       }),
       invalidatesTags: (_r, _e, { employeeId }) => [
+        "Party",
+        "PartyStatement",
+        "DepartmentBalance",
         { type: "EmployeeBonus", id: employeeId },
         { type: "SalaryAccount", id: employeeId },
         "SalaryRun",
@@ -183,10 +226,46 @@ export const employeesApi = apiSlice.injectEndpoints({
         method: "DELETE",
       }),
       invalidatesTags: (_r, _e, { employeeId }) => [
+        "Party",
+        "PartyStatement",
+        "DepartmentBalance",
         { type: "EmployeeBonus", id: employeeId },
         { type: "SalaryAccount", id: employeeId },
         "SalaryRun",
         "Account",
+        "ConsolidatedReport",
+        "SupplyReport",
+        "BrokerageReport",
+        "WastageReport",
+        "ShopReport",
+      ],
+    }),
+    updatePayroll: builder.mutation<
+      ApiResponse<SalaryRun>,
+      {
+        employeeId: string;
+        runId: string;
+        body: {
+          periodMonth?: number;
+          periodYear?: number;
+          baseSalary: number;
+          manualDeduction: number;
+          deductionReason?: string;
+        };
+      }
+    >({
+      query: ({ employeeId, runId, body }) => ({
+        url: "/employees/" + employeeId + "/payroll/" + runId,
+        method: "PATCH",
+        body,
+      }),
+      invalidatesTags: [
+        "Invoice",
+        "SalaryAccount",
+        "SalaryRun",
+        "Party",
+        "PartyStatement",
+        "DepartmentBalance",
         "ConsolidatedReport",
         "SupplyReport",
         "BrokerageReport",
@@ -203,6 +282,9 @@ export const employeesApi = apiSlice.injectEndpoints({
         method: "POST",
       }),
       invalidatesTags: [
+        "PartyStatement",
+        "Party",
+        "DepartmentBalance",
         "SalaryAccount",
         "SalaryRun",
         "Account",
@@ -212,7 +294,10 @@ export const employeesApi = apiSlice.injectEndpoints({
     runPayroll: builder.mutation<ApiResponse<SalaryRun>, RunPayrollRequest>({
       query: (body) => ({ url: "/payroll/runs", method: "POST", body }),
       invalidatesTags: (_r, _e, b) => [
-        { type: "SalaryRun", id: "LIST" },
+        "PartyStatement",
+        "Party",
+        "DepartmentBalance",
+        "SalaryRun",
         { type: "EmployeeAdvance", id: b.employeeId },
         { type: "SalaryAccount", id: b.employeeId },
         { type: "ConsolidatedReport", id: "PROFIT_LOSS" },
@@ -250,6 +335,9 @@ export const employeesApi = apiSlice.injectEndpoints({
         body,
       }),
       invalidatesTags: (_r, _e, { id }) => [
+        "Party",
+        "PartyStatement",
+        "DepartmentBalance",
         "SalaryAccount",
         "Account",
         { type: "SalaryRun", id },
@@ -287,6 +375,9 @@ export const employeesApi = apiSlice.injectEndpoints({
         body,
       }),
       invalidatesTags: (_r, _e, { employeeId }) => [
+        "Party",
+        "PartyStatement",
+        "DepartmentBalance",
         { type: "SalaryAccount", id: employeeId },
         "SalaryRun",
         "Account",
@@ -306,6 +397,9 @@ export const employeesApi = apiSlice.injectEndpoints({
         method: "DELETE",
       }),
       invalidatesTags: (_r, _e, { employeeId }) => [
+        "Party",
+        "PartyStatement",
+        "DepartmentBalance",
         { type: "SalaryAccount", id: employeeId },
         "SalaryRun",
         "Account",
@@ -322,6 +416,9 @@ export const employeesApi = apiSlice.injectEndpoints({
         body,
       }),
       invalidatesTags: (_r, _e, { employeeId }) => [
+        "Party",
+        "PartyStatement",
+        "DepartmentBalance",
         { type: "SalaryAccount", id: employeeId },
         "SalaryRun",
         "Account",
@@ -331,6 +428,7 @@ export const employeesApi = apiSlice.injectEndpoints({
   }),
 });
 export const {
+  useEnableEmployeePaymentAccountMutation,
   useListEmployeesQuery,
   useGetEmployeeQuery,
   useCreateEmployeeMutation,
@@ -347,6 +445,7 @@ export const {
   useUpdateBonusMutation,
   useDeleteBonusMutation,
   useRunPayrollMutation,
+  useUpdatePayrollMutation,
   useCancelPayrollMutation,
   useListSalaryRunsQuery,
   useGetSalaryRunQuery,

@@ -9,6 +9,7 @@ import {
 import { AuditBaseEntity } from '../../../common/entities/audit-base.entity';
 import { Department } from '../../departments/entities/department.entity';
 import { User } from '../../users/entities/user.entity';
+import { Party } from '../../parties/entities/party.entity';
 
 /**
  * Employee entity - stores employee information for all departments.
@@ -24,11 +25,22 @@ import { User } from '../../users/entities/user.entity';
  * - joinDate is legacy/deprecated - do not use
  */
 @Entity('employees')
+@Index('employees_payment_party_unique', ['partyId'], {
+  unique: true,
+  where: 'party_id IS NOT NULL',
+})
 @Index(['employeeCode'], { unique: true, where: 'employee_code IS NOT NULL' })
 @Index(['userId'], { unique: true, where: 'user_id IS NOT NULL' })
 export class Employee extends AuditBaseEntity {
   @PrimaryGeneratedColumn('uuid')
   id: string;
+
+  @Column({ name: 'party_id', type: 'uuid', nullable: true })
+  partyId?: string;
+
+  @ManyToOne(() => Party, { nullable: true, onDelete: 'RESTRICT' })
+  @JoinColumn({ name: 'party_id' })
+  party?: Party;
 
   /** Link to system user (optional - employee may exist without a login) */
   @Column({ name: 'user_id', type: 'uuid', nullable: true })

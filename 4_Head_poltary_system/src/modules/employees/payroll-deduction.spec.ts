@@ -12,7 +12,7 @@ describe('manual payroll deductions', () => {
     findBonusesForPeriod: jest.fn(),
     findRecoverableAdvances: jest.fn(),
   };
-  const manager = { create: jest.fn(), save: jest.fn() };
+  const manager = { create: jest.fn(), save: jest.fn(), findOne: jest.fn() };
   const ledger = { post: jest.fn() };
   const service = new EmployeesService(
     repository as unknown as EmployeesRepository,
@@ -29,6 +29,10 @@ describe('manual payroll deductions', () => {
   beforeEach(() => {
     jest.resetAllMocks();
     repository.findSalaryRun.mockResolvedValue(null);
+    manager.findOne.mockImplementation(async () => ({
+      ...(await repository.findEmployeeById()),
+      isActive: true,
+    }));
     repository.findEmployeeById.mockResolvedValue({
       baseSalary: '35000.00',
       departmentId: 'd',

@@ -51,7 +51,7 @@ export function RunPayrollPage() {
     <PageContainer>
       <PageHeader
         title="Run Payroll"
-        description="Calculate monthly salary, including bonuses, leave charges, fines, and optional advance recovery."
+        description="Calculate monthly salary with bonuses and deductions to the employee account. Advances and payments reduce the amount available to withdraw."
       />
       <Card>
         <CardContent className="space-y-4 pt-6">

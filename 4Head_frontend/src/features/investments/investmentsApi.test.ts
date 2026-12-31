@@ -19,7 +19,7 @@ vi.mock("@/store/apiSlice", async () => {
         captured.push(typeof args === "string" ? { url: args } : args);
         return { data: { data: { items: [] } } };
       },
-      tagTypes: ["Investment", "DepartmentBalance", "Account"],
+      tagTypes: ["Investment", "DepartmentBalance", "Account", "Party", "PartyStatement", "ConsolidatedReport", "BrokerageReport", "SupplyReport", "WastageReport", "ShopReport"],
       endpoints: () => ({}),
     }),
   };
@@ -62,5 +62,11 @@ describe("investmentsApi", () => {
         }),
       ]),
     );
+    await dispatch(investmentsApi.endpoints.updateInvestorTransaction.initiate({ id: 'investor-1', transactionId: 'tx-1', partyId: 'party-1', body: { action: 'profit', departmentId: 'department-1', amount: '5000.00', transactionDate: '2026-10-31' } }));
+    await dispatch(investmentsApi.endpoints.deleteInvestorTransaction.initiate({ id: 'investor-1', transactionId: 'tx-1', partyId: 'party-1' }));
+    expect(captured).toEqual(expect.arrayContaining([
+      expect.objectContaining({ url: '/investors/investor-1/transactions/tx-1', method: 'PATCH', body: expect.objectContaining({ amount: '5000.00' }) }),
+      expect.objectContaining({ url: '/investors/investor-1/transactions/tx-1', method: 'DELETE' }),
+    ]));
   });
 });

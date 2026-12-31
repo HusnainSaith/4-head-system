@@ -1,6 +1,9 @@
 import { useDebounce } from "@/hooks/useDebounce";
 import { TransactionSearch } from "@/components/common/TransactionSearch";
-import { formatPartyBalance, transactionPartyBalance } from '@/features/parties/party-balance';
+import {
+  formatPartyBalance,
+  transactionPartyBalance,
+} from "@/features/parties/party-balance";
 import { TransactionNotes } from "@/components/common/TransactionNotes";
 import React, { useState } from "react";
 import { toast } from "sonner";
@@ -32,7 +35,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { selectUserRole } from "@/features/auth/authSlice";
+import { selectCurrentUser, selectUserRole } from "@/features/auth/authSlice";
 import { getApiErrorMessage } from "@/lib/api-error";
 import { useDepartmentParties } from "@/features/parties/useDepartmentParties";
 import { PartyType } from "@/features/parties/types";
@@ -64,20 +67,35 @@ const money = new Intl.NumberFormat("en-PK", {
   currency: "PKR",
 });
 type Kind = "purchase" | "sale";
+const lastCreatedForms = new Map<string, FormValues>();
 
 export function BrokerageTransactionsPage({ kind }: { kind: Kind }) {
+  const userId = useSelector(selectCurrentUser)?.id;
+  const formCacheKey = userId ? `${userId}:${kind}` : undefined;
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const debouncedSearch = useDebounce(search.trim(), 300);
   const [filterDate, setFilterDate] = useState<string>("");
   const purchases = useListBrokeragePurchasesQuery(
-    { search: debouncedSearch || undefined, page, limit: 20, from: filterDate || undefined, to: filterDate || undefined },
+    {
+      search: debouncedSearch || undefined,
+      page,
+      limit: 20,
+      from: filterDate || undefined,
+      to: filterDate || undefined,
+    },
     {
       skip: kind !== "purchase",
     },
   );
   const sales = useListBrokerageSalesQuery(
-    { search: debouncedSearch || undefined, page, limit: 20, from: filterDate || undefined, to: filterDate || undefined },
+    {
+      search: debouncedSearch || undefined,
+      page,
+      limit: 20,
+      from: filterDate || undefined,
+      to: filterDate || undefined,
+    },
     {
       skip: kind !== "sale",
     },
@@ -108,7 +126,8 @@ export function BrokerageTransactionsPage({ kind }: { kind: Kind }) {
   const [deleteSale, deleteSaleState = { isLoading: false }] =
     useDeleteBrokerageSaleMutation();
 
-  const queryData = query.currentData ?? (query.isFetching ? undefined : query.data);
+  const queryData =
+    query.currentData ?? (query.isFetching ? undefined : query.data);
   const allRecords = (queryData?.data?.items ?? []) as Array<
     BrokeragePurchase | BrokerageSale
   >;
@@ -175,17 +194,6 @@ export function BrokerageTransactionsPage({ kind }: { kind: Kind }) {
       cell: (row) => money.format(Number(row.ratePerKg)),
       align: "right",
     },
-    ...(kind === "sale"
-      ? [
-          {
-            id: "commission",
-            header: "Commission/kg",
-            cell: (row: BrokeragePurchase | BrokerageSale) =>
-              money.format(Number((row as BrokerageSale).commissionPerKg)),
-            align: "right" as const,
-          },
-        ]
-      : []),
     {
       id: "total",
       header: "Total",
@@ -208,7 +216,10 @@ export function BrokerageTransactionsPage({ kind }: { kind: Kind }) {
     {
       id: "outstanding",
       header: kind === "purchase" ? "Initial payable" : "Initial receivable",
-      cell: (row) => formatPartyBalance(transactionPartyBalance(kind, row.outstandingAmount)),
+      cell: (row) =>
+        formatPartyBalance(
+          transactionPartyBalance(kind, row.outstandingAmount),
+        ),
       align: "right",
     },
     { id: "payment", header: "Payment", cell: (row) => row.paymentMethod },
@@ -306,13 +317,23 @@ export function BrokerageTransactionsPage({ kind }: { kind: Kind }) {
         <Input
           type="date"
           value={filterDate}
-          onChange={(e) => {setFilterDate(e.target.value); setPage(1);}}
+          onChange={(e) => {
+            setFilterDate(e.target.value);
+            setPage(1);
+          }}
           aria-label="Filter transactions by date"
           placeholder="Filter by date"
           className="w-48"
         />
         {filterDate && (
-          <Button variant="outline" size="sm" onClick={() => {setFilterDate(""); setPage(1);}}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setFilterDate("");
+              setPage(1);
+            }}
+          >
             Clear filter
           </Button>
         )}
@@ -352,7 +373,9 @@ export function BrokerageTransactionsPage({ kind }: { kind: Kind }) {
           <div className="rounded-lg border bg-orange-50 p-4">
             <div className="text-sm font-medium text-gray-600">OUTSTANDING</div>
             <div className="mt-2 text-2xl font-bold">
-              {formatPartyBalance(transactionPartyBalance(kind, filteredTotals.outstanding))}
+              {formatPartyBalance(
+                transactionPartyBalance(kind, filteredTotals.outstanding),
+              )}
             </div>
             <div className="mt-1 text-xs text-gray-500">
               {kind === "purchase"
@@ -363,12 +386,22 @@ export function BrokerageTransactionsPage({ kind }: { kind: Kind }) {
         </div>
       )}
 
-      <TransactionSearch value={search} onChange={(value) => {setSearch(value); setPage(1);}} />
+      <TransactionSearch
+        value={search}
+        onChange={(value) => {
+          setSearch(value);
+          setPage(1);
+        }}
+      />
       <DataTable
         columns={columns}
         data={filteredRecords}
         isLoading={query.isFetching}
-        pagination={queryData?.data?.pagination ? {page, pageSize: 20, total: queryData.data.pagination.total} : undefined}
+        pagination={
+          queryData?.data?.pagination
+            ? { page, pageSize: 20, total: queryData.data.pagination.total }
+            : undefined
+        }
         onPageChange={setPage}
         getRowId={(row) => row.id}
         emptyContent={<EmptyState title={`No ${kind}s recorded`} />}
@@ -378,6 +411,7 @@ export function BrokerageTransactionsPage({ kind }: { kind: Kind }) {
         kind={kind}
         open={open}
         editingRecord={editingRecord}
+        lastCreated={formCacheKey ? lastCreatedForms.get(formCacheKey) : undefined}
         loading={
           purchaseState.isLoading ||
           saleState.isLoading ||
@@ -454,6 +488,7 @@ export function BrokerageTransactionsPage({ kind }: { kind: Kind }) {
                   destinationType: values.destinationType,
                 }).unwrap();
               }
+              if (formCacheKey) lastCreatedForms.set(formCacheKey, values);
               toast.success(
                 `${kind === "purchase" ? "Purchase" : "Sale"} recorded`,
               );
@@ -504,6 +539,7 @@ export function BrokerageTransactionsPage({ kind }: { kind: Kind }) {
 type FormValues = {
   destinationType?: "external";
   partyId?: string;
+  partyName?: string;
   quantityKg: number;
   ratePerKg: number;
   paymentAmount?: number;
@@ -518,6 +554,7 @@ function TransactionDialog({
   kind,
   open,
   editingRecord,
+  lastCreated,
   loading,
   onClose,
   onSubmit,
@@ -525,6 +562,7 @@ function TransactionDialog({
   kind: Kind;
   open: boolean;
   editingRecord: (BrokeragePurchase | BrokerageSale) | null;
+  lastCreated?: FormValues;
   loading: boolean;
   onClose: () => void;
   onSubmit: (values: FormValues) => Promise<void>;
@@ -544,8 +582,9 @@ function TransactionDialog({
   const [vehicleId, setVehicleId] = useState("");
   const [formError, setFormError] = useState("");
 
-  // Update form when editingRecord changes
   React.useEffect(() => {
+    if (!open) return;
+    setPartySearch("");
     if (editingRecord) {
       setAccountSelection({
         cashAccountId: editingRecord.cashAccountId,
@@ -565,7 +604,9 @@ function TransactionDialog({
 
       if (kind === "purchase") {
         setPaymentAmount(
-          (editingRecord as BrokeragePurchase).amountPaid.toString(),
+          editingRecord.paymentMethod === "credit"
+            ? "0"
+            : (editingRecord as BrokeragePurchase).amountPaid.toString(),
         );
         setDate(
           String((editingRecord as BrokeragePurchase).purchaseDate).slice(
@@ -580,19 +621,18 @@ function TransactionDialog({
         setDate(String((editingRecord as BrokerageSale).saleDate).slice(0, 10));
       }
     } else {
-      // Reset form for create mode
-      setPartyId("");
-      setQuantity("");
-      setRate("");
-      setPaymentMethod("cash");
-      setPaymentAmount("");
-      setAccountSelection({});
-      setDate(new Date().toISOString().split("T")[0]);
-      setDescription("");
-      setVehicleId("");
+      setPartyId(lastCreated?.partyId ?? "");
+      setQuantity(lastCreated?.quantityKg.toString() ?? "");
+      setRate(lastCreated?.ratePerKg.toString() ?? "");
+      setPaymentMethod(lastCreated?.paymentMethod ?? "cash");
+      setPaymentAmount(lastCreated?.paymentAmount?.toString() ?? "");
+      setAccountSelection(lastCreated?.accountSelection ?? {});
+      setDate(lastCreated?.date ?? new Date().toISOString().slice(0, 10));
+      setDescription(lastCreated?.description ?? "");
+      setVehicleId(lastCreated?.vehicleId ?? "");
     }
     setFormError("");
-  }, [editingRecord, kind, open]);
+  }, [editingRecord, kind, open, lastCreated]);
 
   const primaryPartyType =
     kind === "purchase" ? PartyType.FARM : PartyType.CUSTOMER;
@@ -614,13 +654,26 @@ function TransactionDialog({
     },
     { skip: !open },
   );
+  const shopOwnerPartiesQuery = useDepartmentParties(
+    DepartmentCode.BROKERAGE,
+    { type: PartyType.SHOP_OWNER, search: partySearch.trim() || undefined, limit: 100 },
+    { skip: !open || kind !== "sale" },
+  );
+  const allowedPartyTypes = kind === "purchase"
+    ? [PartyType.FARM, PartyType.BROKER]
+    : [PartyType.CUSTOMER, PartyType.SHOP_OWNER, PartyType.BROKER];
   const parties = [
     ...(primaryPartiesQuery.data?.data?.items ?? []),
     ...(brokerPartiesQuery.data?.data?.items ?? []),
+    ...(shopOwnerPartiesQuery.data?.data?.items ?? []),
   ].filter(
     (party, index, allParties) =>
+      allowedPartyTypes.includes(party.partyType) &&
       allParties.findIndex((candidate) => candidate.id === party.id) === index,
   );
+  const selectedPartyName = parties.find((party) => party.id === partyId)?.name
+    ?? (editingRecord?.partyId === partyId ? editingRecord?.party?.name : undefined)
+    ?? (lastCreated?.partyId === partyId ? lastCreated?.partyName : undefined);
 
   const handleClose = () => {
     setFormError("");
@@ -669,11 +722,12 @@ function TransactionDialog({
       return;
     }
     void onSubmit({
+      partyName: selectedPartyName,
       partyId: partyId || undefined,
       destinationType: kind === "sale" ? destinationType : undefined,
       quantityKg: q,
       ratePerKg: r,
-      paymentAmount: enteredPayment,
+      paymentAmount: kind === "purchase" && paymentMethod === "credit" ? 0 : enteredPayment,
       paymentMethod,
       accountSelection,
       date,
@@ -685,7 +739,7 @@ function TransactionDialog({
   const partyLabel =
     kind === "purchase"
       ? "Seller (Farm or Broker)"
-      : "Buyer (Customer or Broker)";
+      : "Buyer (Customer, Shop Owner or Broker)";
 
   return (
     <Dialog
@@ -730,7 +784,7 @@ function TransactionDialog({
                 <SelectTrigger id={`${kind}-party`}>
                   <SelectValue
                     placeholder={`Select ${partyLabel.toLowerCase()}`}
-                  />
+                  >{selectedPartyName}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="none">— None —</SelectItem>
@@ -781,15 +835,16 @@ function TransactionDialog({
           </div>
 
           <div className="space-y-1.5">
-            <Label>Payment method</Label>
+            <Label htmlFor={`${kind}-payment-method`}>Payment method</Label>
             <Select
               value={paymentMethod}
               onValueChange={(v) => {
                 setPaymentMethod(v as BrokeragePaymentMethod);
+                if (kind === "purchase" && v === "credit") setPaymentAmount("0");
                 setAccountSelection({});
               }}
             >
-              <SelectTrigger>
+              <SelectTrigger id={`${kind}-payment-method`}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -811,6 +866,7 @@ function TransactionDialog({
             </Label>
             <Input
               id={`${kind}-payment-amount`}
+              disabled={kind === "purchase" && paymentMethod === "credit"}
               value={paymentAmount}
               onChange={(e) => setPaymentAmount(e.target.value)}
               type="number"

@@ -1,3 +1,4 @@
+import { PrintReportButton } from '@/components/common/PrintReportButton';
 import { useState } from "react";
 import { DataTable, type DataTableColumn } from "@/components/common/DataTable";
 import { ErrorState } from "@/components/common/ErrorState";
@@ -38,7 +39,7 @@ export function StockSummaryPage() {
   if (q.isLoading) return <PageSkeleton rows={6} />;
   return (
     <PageContainer>
-      <PageHeader title="Stock Summary" />
+      <PageHeader title="Stock Summary" actions={<PrintReportButton disabled={q.isFetching || q.isError} />} />
       <DataTable
         columns={summary}
         data={q.data?.data.summary ?? []}

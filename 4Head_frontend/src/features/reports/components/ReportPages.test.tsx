@@ -70,8 +70,42 @@ describe("report pages", () => {
     await waitFor(() =>
       expect(hooks.postProfit).toHaveBeenCalledWith({
         departmentId: "supply",
-        startDate: undefined,
-        endDate: undefined,
+        startDate: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+        endDate: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+        expectedNetProfit: "41000",
+      }),
+    );
+  });
+  it("requires a valid posting range and submits exactly those dates", async () => {
+    hooks.postProfit.mockReturnValue({
+      unwrap: () => Promise.resolve({ data: { message: "Posted" } }),
+    });
+    show(<PartnerProfitSharePage />);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Post profit / loss to accounts" }),
+    );
+    fireEvent.change(screen.getByLabelText("Posting from"), {
+      target: { value: "2026-10-01" },
+    });
+    fireEvent.change(screen.getByLabelText("Posting to"), {
+      target: { value: "2026-09-30" },
+    });
+    expect(
+      screen.getByRole("button", { name: "Confirm posting" }),
+    ).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Posting to"), {
+      target: { value: "2026-10-31" },
+    });
+    expect(hooks.partner).toHaveBeenCalledWith({
+      startDate: "2026-10-01",
+      endDate: "2026-10-31",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm posting" }));
+    await waitFor(() =>
+      expect(hooks.postProfit).toHaveBeenCalledWith({
+        departmentId: "supply",
+        startDate: "2026-10-01",
+        endDate: "2026-10-31",
         expectedNetProfit: "41000",
       }),
     );

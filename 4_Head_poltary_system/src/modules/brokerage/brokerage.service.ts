@@ -134,7 +134,7 @@ export class BrokerageService implements OnModuleInit {
       const totalAmount = (dto.quantityKg * dto.ratePerKg).toFixed(2);
       const payment = resolveTransactionPayment({
         totalAmount,
-        enteredAmount: dto.amountPaid,
+        enteredAmount: dto.paymentMethod === 'credit' ? 0 : dto.amountPaid,
         paymentMethod: dto.paymentMethod,
         ...paymentAccountLink(dto),
         partyId: dto.partyId,
@@ -534,6 +534,36 @@ export class BrokerageService implements OnModuleInit {
       const dateOnly = Object.keys(dto).every(
         (key) => key === (kind === 'purchase' ? 'purchaseDate' : 'saleDate'),
       );
+      // Date-only edits preserve financing and settlement amounts.
+      if (dateOnly) {
+        await manager.update(
+          StockMovement,
+          {
+            departmentId: this.brokerageDepartmentId,
+            sourceType: kind,
+            sourceId: id,
+          },
+          { movementDate: date },
+        );
+        await manager.update(
+          LedgerEntry,
+          {
+            departmentId: this.brokerageDepartmentId,
+            sourceType: kind,
+            sourceId: id,
+          },
+          { entryDate: date.toISOString().slice(0, 10) },
+        );
+        Object.assign(
+          record,
+          kind === 'purchase'
+            ? { purchaseDate: date, updatedBy: actorId }
+            : { saleDate: date, updatedBy: actorId },
+        );
+        return kind === 'purchase'
+          ? manager.save(BrokeragePurchase, record as BrokeragePurchase)
+          : manager.save(BrokerageSale, record as BrokerageSale);
+      }
       const selection = dateOnly
         ? {}
         : paymentAccountLink({
@@ -541,6 +571,7 @@ export class BrokerageService implements OnModuleInit {
             cashAccountId:
               method === 'cash'
                 ? (dto.cashAccountId ??
+                  current.cashAccountId ??
                   (await this.ledgerService.getAdminCashAccountId(manager)))
                 : undefined,
             bankAccountId:
@@ -557,7 +588,7 @@ export class BrokerageService implements OnModuleInit {
         totalAmount: total,
         enteredAmount:
           kind === 'purchase'
-            ? (dto.amountPaid ?? Number(current.amountPaid))
+            ? (method === 'credit' ? 0 : (dto.amountPaid ?? Number(current.amountPaid)))
             : (dto.amountReceived ?? Number(current.amountReceived)),
         paymentMethod: method,
         partyId,
@@ -583,36 +614,16 @@ export class BrokerageService implements OnModuleInit {
         quantity !== Number(current.quantityKg) ||
         (kind === 'purchase' && rate !== Number(current.ratePerKg))
       ) {
-        await this.inventoryService.reverseSourceMovement(
+        const { currentWac } = await this.inventoryService.amendSourceMovement(
           this.brokerageDepartmentId,
           source,
           id,
+          quantity,
+          rate,
+          date,
           manager,
         );
-        await manager.delete(StockMovement, {
-          departmentId: this.brokerageDepartmentId,
-          sourceType: source,
-          sourceId: id,
-        });
-        if (kind === 'purchase')
-          await this.inventoryService.applyPurchaseIn(
-            this.brokerageDepartmentId,
-            quantity,
-            rate,
-            source,
-            id,
-            date,
-            manager,
-          );
-        else {
-          const { currentWac } = await this.inventoryService.applySaleOut(
-            this.brokerageDepartmentId,
-            quantity,
-            source,
-            id,
-            date,
-            manager,
-          );
+        if (kind === 'sale') {
           current.commissionPerKg = (rate - currentWac).toFixed(2);
           current.commissionAmount = ((rate - currentWac) * quantity).toFixed(
             2,
@@ -621,7 +632,11 @@ export class BrokerageService implements OnModuleInit {
       } else
         await manager.update(
           StockMovement,
-          { sourceType: source, sourceId: id },
+          {
+            departmentId: this.brokerageDepartmentId,
+            sourceType: source,
+            sourceId: id,
+          },
           { movementDate: date },
         );
       if (dateOnly)

@@ -34,3 +34,30 @@ export function salaryBalancesWithBonuses(
     };
   });
 }
+
+/** Apply advances/payments to the oldest unpaid months before allocating withdrawals. */
+export function salaryAvailability(runs: SalaryRun[], available: bigint) {
+  const outstanding = runs.reduce(
+    (sum, run) =>
+      sum + moneyToCents(run.netPayable) - moneyToCents(run.amountPaid ?? '0'),
+    0n,
+  );
+  let committed = outstanding - available;
+  return runs.map((run) => {
+    const remaining =
+      moneyToCents(run.netPayable) - moneyToCents(run.amountPaid ?? '0');
+    const applied = remaining < committed ? remaining : committed;
+    committed -= applied;
+    return {
+      ...run,
+      availableToWithdraw: centsToMoney(remaining - applied),
+      creditedAmount: centsToMoney(
+        moneyToCents(run.netPayable) +
+          moneyToCents(run.partyOffsetAmount ?? '0'),
+      ),
+      balanceApplied: centsToMoney(
+        moneyToCents(run.partyOffsetAmount ?? '0') + applied,
+      ),
+    };
+  });
+}

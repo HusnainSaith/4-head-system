@@ -1,3 +1,4 @@
+import { PrintReportButton } from '@/components/common/PrintReportButton';
 import { useState } from "react";
 import { ErrorState } from "@/components/common/ErrorState";
 import { PageHeader } from "@/components/common/PageHeader";
@@ -30,7 +31,7 @@ export function ShopReportPage() {
 
   return (
     <PageContainer>
-      <PageHeader title="Shop Profit and Loss" />
+      <PageHeader title="Shop Profit and Loss" actions={<PrintReportButton />} />
       <DepartmentBalancesPanel
         departmentCode={DepartmentCode.FRESH_CHICKEN_SHOP}
       />

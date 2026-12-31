@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/select";
 import { getApiErrorMessage } from "@/lib/api-error";
 import {
+  useUpdatePayrollMutation,
   useGetSalaryAccountQuery,
   useCancelPayrollMutation,
   useWithdrawSalaryMutation,
@@ -36,6 +37,12 @@ const money = new Intl.NumberFormat("en-PK", {
 });
 
 export function SalaryAccountCard({ employeeId }: { employeeId: string }) {
+  const [updatePayroll, payrollUpdateState] = useUpdatePayrollMutation();
+  const [editingPayroll, setEditingPayroll] = useState<SalaryRun | null>(null);
+  const [payrollPeriod, setPayrollPeriod] = useState("");
+  const [payrollSalary, setPayrollSalary] = useState("");
+  const [payrollDeduction, setPayrollDeduction] = useState("");
+  const [payrollReason, setPayrollReason] = useState("");
   const [cancelPayroll, cancelState] = useCancelPayrollMutation();
   const [cancelling, setCancelling] = useState<SalaryRun | null>(null);
   const query = useGetSalaryAccountQuery(employeeId);
@@ -61,7 +68,14 @@ export function SalaryAccountCard({ employeeId }: { employeeId: string }) {
     {
       id: "credited",
       header: "Credited",
-      cell: (row) => money.format(Number(row.netPayable)),
+      cell: (row) => money.format(Number(row.creditedAmount ?? row.netPayable)),
+      align: "right",
+    },
+    {
+      id: "offset",
+      header: "Applied to receivable",
+      cell: (row) =>
+        money.format(Number(row.balanceApplied ?? row.partyOffsetAmount ?? 0)),
       align: "right",
     },
     {
@@ -74,7 +88,11 @@ export function SalaryAccountCard({ employeeId }: { employeeId: string }) {
       id: "remaining",
       header: "Remaining",
       cell: (row) =>
-        money.format(Number(row.netPayable) - Number(row.amountPaid ?? 0)),
+        money.format(
+          row.availableToWithdraw !== undefined
+            ? Number(row.availableToWithdraw)
+            : Number(row.netPayable) - Number(row.amountPaid ?? 0),
+        ),
       align: "right",
     },
   ];
@@ -82,13 +100,30 @@ export function SalaryAccountCard({ employeeId }: { employeeId: string }) {
     id: "actions",
     header: "Actions",
     cell: (row) => (
-      <Button
-        size="sm"
-        variant="destructive"
-        onClick={() => setCancelling(row)}
-      >
-        Cancel payroll
-      </Button>
+      <div className="flex gap-2">
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            setEditingPayroll(row);
+            setPayrollPeriod(
+              `${row.periodYear}-${String(row.periodMonth).padStart(2, "0")}`,
+            );
+            setPayrollSalary(row.baseSalary);
+            setPayrollDeduction(row.manualDeduction ?? "0");
+            setPayrollReason(row.deductionReason ?? "");
+          }}
+        >
+          Update payroll
+        </Button>
+        <Button
+          size="sm"
+          variant="destructive"
+          onClick={() => setCancelling(row)}
+        >
+          Cancel payroll
+        </Button>
+      </div>
     ),
   });
   const withdrawalColumns: DataTableColumn<SalaryWithdrawal>[] = [
@@ -146,13 +181,126 @@ export function SalaryAccountCard({ employeeId }: { employeeId: string }) {
   const editableAvailable = available + Number(editing?.amount ?? 0);
   return (
     <>
+      <Dialog
+        open={Boolean(editingPayroll)}
+        onOpenChange={(open) => {
+          if (!open && !payrollUpdateState.isLoading) setEditingPayroll(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              Update payroll — {editingPayroll?.periodMonth}/
+              {editingPayroll?.periodYear}
+            </DialogTitle>
+          </DialogHeader>
+          <p>
+            Correct the payroll month and salary. Bonuses, advance recoveries
+            and withdrawals remain linked. The employee's future base salary
+            stays the same.
+          </p>
+          <form
+            className="space-y-3"
+            onSubmit={async (event) => {
+              event.preventDefault();
+              if (!editingPayroll) return;
+              const baseSalary = Number(payrollSalary),
+                manualDeduction = Number(payrollDeduction);
+              if (
+                !payrollSalary.trim() ||
+                !payrollDeduction.trim() ||
+                !Number.isFinite(baseSalary) ||
+                !Number.isFinite(manualDeduction) ||
+                baseSalary < 0 ||
+                manualDeduction < 0
+              ) {
+                toast.error("Enter valid non-negative amounts");
+                return;
+              }
+              try {
+                await updatePayroll({
+                  employeeId,
+                  runId: editingPayroll.id,
+                  body: {
+                    periodMonth: Number(payrollPeriod.slice(5, 7)),
+                    periodYear: Number(payrollPeriod.slice(0, 4)),
+                    baseSalary,
+                    manualDeduction,
+                    deductionReason: payrollReason,
+                  },
+                }).unwrap();
+                toast.success("Payroll updated");
+                setEditingPayroll(null);
+              } catch (error) {
+                toast.error(getApiErrorMessage(error));
+              }
+            }}
+          >
+            <Label htmlFor="payroll-update-period">Payroll month / year</Label>
+            <Input
+              id="payroll-update-period"
+              type="month"
+              min="2000-01"
+              max="9999-12"
+              required
+              value={payrollPeriod}
+              onChange={(e) => setPayrollPeriod(e.target.value)}
+            />
+            <Label htmlFor="payroll-update-base">
+              Base salary for this month
+            </Label>
+            <Input
+              id="payroll-update-base"
+              type="number"
+              min="0"
+              step="0.01"
+              required
+              value={payrollSalary}
+              onChange={(e) => setPayrollSalary(e.target.value)}
+            />
+            <Label htmlFor="payroll-update-deduction">
+              Leave charges / fine
+            </Label>
+            <Input
+              id="payroll-update-deduction"
+              type="number"
+              min="0"
+              step="0.01"
+              required
+              value={payrollDeduction}
+              onChange={(e) => setPayrollDeduction(e.target.value)}
+            />
+            <Label htmlFor="payroll-update-reason">Deduction reason</Label>
+            <Input
+              id="payroll-update-reason"
+              maxLength={255}
+              value={payrollReason}
+              onChange={(e) => setPayrollReason(e.target.value)}
+            />
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={payrollUpdateState.isLoading}
+                onClick={() => setEditingPayroll(null)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" isLoading={payrollUpdateState.isLoading}>
+                Save payroll changes
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
       <Card>
         <CardHeader className="flex-row items-start justify-between">
           <div>
             <CardTitle>Salary account book</CardTitle>
             <p className="text-sm text-muted-foreground">
-              Unpaid monthly salaries accumulate here. Withdrawals settle the
-              oldest month first.
+              Salary, confirmed advances, and pay/receive share one employee
+              account. Only the net available salary can be withdrawn, oldest
+              month first.
             </p>
           </div>
           <Button
@@ -171,8 +319,12 @@ export function SalaryAccountCard({ employeeId }: { employeeId: string }) {
           </Button>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="grid gap-3 sm:grid-cols-3">
-            <Summary label="Total credited" value={account.totalAccrued} />
+          <div className="grid gap-3 sm:grid-cols-4">
+            <Summary label="Salary credited" value={account.totalAccrued} />
+            <Summary
+              label="Applied to receivable"
+              value={account.totalOffset ?? "0"}
+            />
             <Summary label="Total withdrawn" value={account.totalWithdrawn} />
             <Summary
               label="Available balance"

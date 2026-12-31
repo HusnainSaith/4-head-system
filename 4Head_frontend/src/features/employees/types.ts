@@ -6,6 +6,7 @@ export interface DepartmentSummary {
 export interface Employee {
   id: string;
   userId: string;
+  partyId?: string | null;
   fullName: string;
   designation: string;
   phone?: string | null;
@@ -70,6 +71,10 @@ export interface SalaryRun {
   totalAdvancesDeducted: string;
   manualDeduction?: string;
   deductionReason?: string;
+  partyOffsetAmount?: string;
+  availableToWithdraw?: string;
+  balanceApplied?: string;
+  creditedAmount?: string;
   netPayable: string;
   paymentStatus: PaymentStatus;
   amountPaid: string;
@@ -108,6 +113,8 @@ export interface SalaryAccount {
   employeeId: string;
   totalAccrued: string;
   totalWithdrawn: string;
+  totalOffset?: string;
+  committedToPayments?: string;
   availableBalance: string;
   runs: SalaryRun[];
   withdrawals: SalaryWithdrawal[];

@@ -6,6 +6,7 @@ const http = require("node:http");
 const net = require("node:net");
 const path = require("node:path");
 const { registerZoomShortcuts } = require("./zoom-shortcuts.cjs");
+const { registerPrinting } = require("./printing.cjs");
 
 let database;
 let databaseControlBinary;
@@ -16,6 +17,7 @@ let isQuitting = false;
 let backendErrorTail = "";
 let pendingSnapshotState;
 let databaseErrorTail = "";
+registerPrinting(() => mainWindow);
 
 function formatError(error) {
   if (error instanceof Error) return error.stack || error.message;
@@ -269,6 +271,9 @@ async function createWindow(url) {
     backgroundColor: "#111827",
     icon: path.join(__dirname, "build", "icon.png"),
     webPreferences: {
+      preload: path.join(__dirname, "print-bridge.cjs"),
+      // An isolated verification window must not rotate saved login tokens.
+      partition: process.env.FOURHEAD_TEST_FRESH_SESSION === "true" ? "verification" : undefined,
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,

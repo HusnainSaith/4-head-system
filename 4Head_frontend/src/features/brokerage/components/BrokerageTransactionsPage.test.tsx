@@ -27,10 +27,12 @@ const listPurchases = vi.fn();
 const listSales = vi.fn();
 const createPurchase = vi.fn();
 const createSale = vi.fn();
+const updatePurchase = vi.fn();
+let userNumber = 0;
 
 vi.mock("react-redux", () => ({
   useSelector: (selector: (state: unknown) => unknown) =>
-    selector({ auth: { user: { role: { name: Role.OWNER } } } }),
+    selector({ auth: { user: { id: String(userNumber), role: { name: Role.OWNER } } } }),
 }));
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn() },
@@ -47,8 +49,13 @@ vi.mock("@/features/parties/partiesApi", () => ({
                   name: "Broker Party A",
                   partyType: PartyType.BROKER,
                 },
+                { id: "employee-1", name: "Employee A", partyType: PartyType.EMPLOYEE },
+                { id: "partner-1", name: "Partner A", partyType: PartyType.PARTNER },
+                { id: "investor-1", name: "Investor A", partyType: PartyType.INVESTOR },
               ]
-            : [],
+            : type === PartyType.SHOP_OWNER
+              ? [{ id: "shop-1", name: "Shop Owner A", partyType: PartyType.SHOP_OWNER }]
+              : [],
       },
     },
   }),
@@ -68,6 +75,7 @@ vi.mock("../brokerageApi", () => ({
         items: [
           {
             id: "purchase-1",
+            partyId: "broker-1",
             party: { name: "Farm A" },
             quantityKg: "10.000",
             ratePerKg: "100.00",
@@ -114,7 +122,7 @@ vi.mock("../brokerageApi", () => ({
     { isLoading: false },
   ],
   useCreateBrokerageSaleMutation: () => [createSale, { isLoading: false }],
-  useUpdateBrokeragePurchaseMutation: () => [vi.fn(), { isLoading: false }],
+  useUpdateBrokeragePurchaseMutation: () => [updatePurchase, { isLoading: false }],
   useUpdateBrokerageSaleMutation: () => [vi.fn(), { isLoading: false }],
   useDeleteBrokeragePurchaseMutation: () => [vi.fn()],
   useDeleteBrokerageSaleMutation: () => [vi.fn()],
@@ -126,8 +134,35 @@ describe("Brokerage transaction balances", () => {
   });
 
   beforeEach(() => {
+    userNumber += 1;
+    updatePurchase.mockReset();
     createPurchase.mockReset();
     createSale.mockReset();
+  });
+
+  it("clears a stale paid amount when editing a credit purchase", async () => {
+    updatePurchase.mockReturnValue({ unwrap: () => Promise.resolve({}) });
+    render(<BrokerageTransactionsPage kind="purchase" />);
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(screen.getByLabelText("Amount paid")).toHaveValue(0);
+    expect(screen.getByLabelText("Amount paid")).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Update" }));
+    await waitFor(() => expect(updatePurchase).toHaveBeenCalledWith({
+      id: "purchase-1",
+      body: expect.objectContaining({ paymentMethod: "credit", amountPaid: 0, partyId: "broker-1", purchaseDate: "2026-07-13" }),
+    }));
+  });
+
+  it("resets paid to zero when switching a purchase to credit", async () => {
+    createPurchase.mockReturnValue({ unwrap: () => Promise.resolve({}) });
+    render(<BrokerageTransactionsPage kind="purchase" />);
+    fireEvent.click(screen.getByRole("button", { name: /record purchase/i }));
+    fireEvent.change(screen.getByLabelText("Amount paid"), { target: { value: "100" } });
+    // Payment method is the combobox initially displaying Cash.
+    fireEvent.click(screen.getAllByRole("combobox").find(el => el.textContent === "Cash")!);
+    fireEvent.click(await screen.findByRole("option", { name: "Credit" }));
+    expect(screen.getByLabelText("Amount paid")).toHaveValue(0);
+    expect(screen.getByLabelText("Amount paid")).toBeDisabled();
   });
 
   it("shows purchase paid/payable values and submits amountPaid", async () => {
@@ -153,7 +188,7 @@ describe("Brokerage transaction balances", () => {
 
   it.each([
     ["purchase", /record purchase/i, "Seller (Farm or Broker)"],
-    ["sale", /record sale/i, "Buyer (Customer or Broker)"],
+    ["sale", /record sale/i, "Buyer (Customer, Shop Owner or Broker)"],
   ] as const)(
     "allows a broker party in a Brokerage %s",
     async (kind, buttonName, partyLabel) => {
@@ -166,6 +201,11 @@ describe("Brokerage transaction balances", () => {
       expect(
         await screen.findByRole("option", { name: "Broker Party A" }),
       ).toBeInTheDocument();
+      for (const name of ["Employee A", "Partner A", "Investor A"]) {
+        expect(screen.queryByRole("option", { name })).not.toBeInTheDocument();
+      }
+      expect(Boolean(screen.queryByRole("option", { name: "Shop Owner A" })))
+        .toBe(kind === "sale");
     },
   );
 
@@ -195,11 +235,49 @@ describe("Brokerage transaction balances", () => {
     fireEvent.click(screen.getByRole("button", { name: /record sale/i }));
     expect(screen.queryByText(/automatic transfer/i)).not.toBeInTheDocument();
     expect(
-      screen.getByLabelText("Buyer (Customer or Broker)"),
+      screen.getByLabelText("Buyer (Customer, Shop Owner or Broker)"),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("textbox", { name: "Search parties" }),
     ).toBeInTheDocument();
+  });
+
+  it.each(["sale", "purchase"] as const)("reopens the %s with the last successful entry after a failed save", async (kind) => {
+    const create = kind === "sale" ? createSale : createPurchase;
+    const record = new RegExp(`record ${kind}`, "i");
+    create.mockReturnValueOnce({ unwrap: async () => ({}) })
+      .mockReturnValueOnce({ unwrap: async () => { throw new Error("Save failed"); } });
+    const page = render(<BrokerageTransactionsPage kind={kind} />);
+    fireEvent.click(screen.getByRole("button", { name: record }));
+    fireEvent.click(screen.getByLabelText(/^(Buyer|Seller) \(/));
+    fireEvent.click(await screen.findByRole("option", { name: "Broker Party A" }));
+    fireEvent.change(screen.getByLabelText(/Weight \(kg\)/), { target: { value: "20" } });
+    fireEvent.change(screen.getByLabelText(/Rate per kg/), { target: { value: "390" } });
+    fireEvent.change(screen.getByLabelText(/Date/), { target: { value: "2026-11-10" } });
+    fireEvent.click(screen.getAllByRole("combobox").find((el) => el.textContent === "Cash")!);
+    fireEvent.click(await screen.findByRole("option", { name: "Credit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    const reopen = () => fireEvent.click(screen.getByRole("button", { name: record }));
+    const checkPrefill = () => {
+      expect(screen.getByLabelText(/^(Buyer|Seller) \(/)).toHaveTextContent("Broker Party A");
+      expect(screen.getByLabelText(/Weight \(kg\)/)).toHaveValue(20);
+      expect(screen.getByLabelText(/Rate per kg/)).toHaveValue(390);
+      expect(screen.getByLabelText(/Date/)).toHaveValue("2026-11-10");
+      expect(screen.getByLabelText("Payment method")).toHaveTextContent("Credit");
+    };
+    reopen();
+    checkPrefill();
+    fireEvent.change(screen.getByLabelText(/Weight \(kg\)/), { target: { value: "25" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+    expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ quantityKg: 25, ratePerKg: 390, partyId: "broker-1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    page.unmount();
+    render(<BrokerageTransactionsPage kind={kind} />);
+    reopen();
+    checkPrefill();
   });
 });
 

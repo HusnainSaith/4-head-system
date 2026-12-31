@@ -1,3 +1,4 @@
+import { PrintReportButton } from '@/components/common/PrintReportButton';
 import { useState } from "react";
 import { ErrorState } from "@/components/common/ErrorState";
 import { PageHeader } from "@/components/common/PageHeader";
@@ -26,7 +27,7 @@ export function WastageReportPage() {
   const data = query.data?.data;
   return (
     <PageContainer>
-      <PageHeader title="Wastage Profit and Loss" />
+      <PageHeader title="Wastage Profit and Loss" actions={<PrintReportButton />} />
       <DepartmentBalancesPanel departmentCode={DepartmentCode.WASTAGE} />
       <div className="grid gap-4 sm:grid-cols-2">
         <div>

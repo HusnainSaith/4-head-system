@@ -163,6 +163,8 @@ export const partiesApi = apiSlice.injectEndpoints({
         body,
       }),
       invalidatesTags: (_result, _error, { id }) => [
+        "SalaryAccount",
+        "SalaryRun",
         { type: "Party", id: "LIST" },
         { type: "Party", id },
         { type: "PartyStatement", id },
@@ -187,6 +189,8 @@ export const partiesApi = apiSlice.injectEndpoints({
         body,
       }),
       invalidatesTags: (_result, _error, { id }) => [
+        "SalaryAccount",
+        "SalaryRun",
         { type: "Party", id },
         { type: "PartyStatement", id },
         { type: "DepartmentBalance", id: "LIST" },
@@ -205,6 +209,8 @@ export const partiesApi = apiSlice.injectEndpoints({
         method: "DELETE",
       }),
       invalidatesTags: (_result, _error, { id }) => [
+        "SalaryAccount",
+        "SalaryRun",
         { type: "Party", id },
         { type: "PartyStatement", id },
         { type: "DepartmentBalance", id: "LIST" },

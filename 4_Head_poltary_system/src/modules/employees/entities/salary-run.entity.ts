@@ -70,6 +70,15 @@ export class SalaryRun extends AuditBaseEntity {
   })
   deductionReason?: string;
 
+  @Column({
+    name: 'party_offset_amount',
+    type: 'decimal',
+    precision: 14,
+    scale: 2,
+    default: 0,
+  })
+  partyOffsetAmount: string;
+
   @Column({ name: 'net_payable', type: 'decimal', precision: 14, scale: 2 })
   netPayable: string;
 

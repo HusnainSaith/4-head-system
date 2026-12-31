@@ -1,6 +1,6 @@
 {
   "name": "4head-desktop",
-  "version": "1.0.25",
+  "version": "1.0.36",
   "private": true,
   "description": "Self-contained Windows desktop edition of 4Head Poultry ERP",
   "main": "main.cjs",
@@ -29,7 +29,11 @@
       "main.cjs",
       "package.json",
       "build/icon.png",
-      "zoom-shortcuts.cjs"
+      "zoom-shortcuts.cjs",
+      "printing.cjs",
+      "print-options.cjs",
+      "print-bridge.cjs",
+      "print-preview-preload.cjs"
     ],
     "extraResources": [
       {
@@ -59,7 +63,7 @@
       "createDesktopShortcut": "always",
       "createStartMenuShortcut": true,
       "shortcutName": "4Head Poultry ERP",
-      "runAfterFinish": true
+      "runAfterFinish": false
     },
     "portable": {
       "unpackDirName": true,

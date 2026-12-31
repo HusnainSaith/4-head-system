@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
   Logger,
@@ -22,6 +23,7 @@ import { ListPartiesQueryDto } from './dto/list-parties-query.dto';
 import { LedgerService } from '../ledger/ledger.service';
 import { settlementEntries } from './settlement-entries';
 import { Party } from './entities/party.entity';
+import { Employee } from '../employees/entities/employee.entity';
 import { User } from '../users/entities/user.entity';
 import { PartyPayment } from './entities/party-payment.entity';
 import {
@@ -139,8 +141,33 @@ export class PartiesService {
         'A primary or linked department is required for a non-zero opening balance',
       );
     }
+    let reused = false;
     const party = await this.dataSource.transaction(async (manager) => {
       const repository = manager.getRepository(Party);
+      if (rest.partyType === PartyTypeEnum.EMPLOYEE && rest.userId) {
+        await manager.findOne(User, {
+          where: { id: rest.userId },
+          lock: { mode: 'pessimistic_write' },
+        });
+        const matches = await repository.find({
+          where: { userId: rest.userId },
+        });
+        if (matches.length > 1)
+          throw new ConflictException(
+            'Multiple accounts exist for this employee user. Apply the employee account repair migration.',
+          );
+        if (matches[0]) {
+          if (amount !== 0)
+            throw new ConflictException(
+              'This employee already has an account. Edit its opening balance through the existing account.',
+            );
+          reused = true;
+          return repository.findOneOrFail({
+            where: { id: matches[0].id },
+            relations: ['user', 'departments', 'primaryDepartment'],
+          });
+        }
+      }
       const departments = await this.resolveDepartments(
         normalizedDepartmentIds,
         manager,
@@ -189,7 +216,9 @@ export class PartiesService {
     });
     return {
       success: true,
-      message: 'Party created successfully',
+      message: reused
+        ? 'Existing employee account reused'
+        : 'Party created successfully',
       data: party,
     };
   }
@@ -268,6 +297,39 @@ export class PartiesService {
     const updated = await this.dataSource.transaction(async (manager) => {
       const repository = manager.getRepository(Party);
       const entity = await repository.findOneOrFail({ where: { id } });
+      if (
+        entity.partyType === PartyTypeEnum.EMPLOYEE &&
+        (changes.userId || changes.partyType)
+      ) {
+        const employee = await manager.findOne(Employee, {
+          where: { partyId: id },
+          withDeleted: true,
+        });
+        if (
+          employee &&
+          ((changes.userId && changes.userId !== employee.userId) ||
+            (changes.partyType && changes.partyType !== PartyTypeEnum.EMPLOYEE))
+        ) {
+          throw new ConflictException(
+            'A payroll-linked account cannot be reassigned to another user or party type',
+          );
+        }
+      }
+      const resultingUserId = changes.userId ?? entity.userId;
+      const resultingType = changes.partyType ?? entity.partyType;
+      if (resultingType === PartyTypeEnum.EMPLOYEE && resultingUserId) {
+        await manager.findOne(User, {
+          where: { id: resultingUserId },
+          lock: { mode: 'pessimistic_write' },
+        });
+        const duplicates = await repository.find({
+          where: { userId: resultingUserId },
+        });
+        if (duplicates.some((party) => party.id !== id))
+          throw new ConflictException(
+            'This registered employee already has an account. Use the existing account.',
+          );
+      }
       repository.merge(entity, changes);
       entity.departments = await this.resolveDepartments(
         normalizedDepartmentIds,
@@ -494,12 +556,13 @@ export class PartiesService {
         'The party is not linked to the selected department',
       );
     }
-    const currentBalance = await this.ledgerService.getPartyDepartmentBalance(
-      id,
-      departmentId,
-    );
-    const balance = Number(currentBalance ?? 0);
     const payment = await this.dataSource.transaction(async (manager) => {
+      await this.lockEmployeeParty(manager, party);
+      const currentBalance = await this.ledgerService.getPartyDepartmentBalance(
+        id,
+        departmentId,
+      );
+      const balance = Number(currentBalance ?? 0);
       const repository = manager.getRepository(PartyPayment);
       const saved = await repository.save(
         repository.create({
@@ -667,6 +730,7 @@ export class PartiesService {
         'Internal department payments cannot be edited here',
       );
     const updated = await this.dataSource.transaction(async (manager) => {
+      await this.lockEmployeeParty(manager, party);
       const repository = manager.getRepository(PartyPayment);
       const payment = await repository.findOne({
         where: { id: paymentId, partyId },
@@ -785,6 +849,7 @@ export class PartiesService {
       );
 
     await this.dataSource.transaction(async (manager) => {
+      await this.lockEmployeeParty(manager, party);
       const payment = await manager.getRepository(PartyPayment).findOne({
         where: { id: paymentId, partyId },
       });
@@ -802,6 +867,16 @@ export class PartiesService {
       message: 'Payment reversed and deleted successfully',
       data: null,
     };
+  }
+
+  private async lockEmployeeParty(manager: EntityManager, party: Party) {
+    if (party.partyType === PartyTypeEnum.EMPLOYEE) {
+      await manager.getRepository(Employee).findOne({ where: { partyId: party.id }, lock: { mode: "pessimistic_write" } });
+      await manager.getRepository(Party).findOne({
+        where: { id: party.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+    }
   }
 
   private async mirrorInternalDepartmentPayment(

@@ -42,14 +42,7 @@ export class ReportsService {
       end,
     );
 
-    const totalCogs = await this.reportsRepo.sumLedgerAccount(
-      null,
-      ['cogs'],
-      'debit',
-      start,
-      end,
-      'internal_transfer',
-    );
+    const totalCogs = await this.reportsRepo.sumConsolidatedCogs(start, end);
     const totalExpenses = await this.reportsRepo.sumLedgerAccount(
       null,
       ['operating_expense'],
@@ -95,6 +88,7 @@ export class ReportsService {
     dto: PostPartnerProfitDto,
     actorId: string,
   ) {
+    if (!dto.startDate || !dto.endDate) throw new BadRequestException('Select both start and end dates before posting profit / loss');
     // Validate dates before acquiring database locks.
     await this.getPartnerProfitShare(dto.startDate, dto.endDate);
     const normalized = {

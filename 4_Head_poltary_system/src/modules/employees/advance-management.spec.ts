@@ -32,7 +32,7 @@ describe('advance management', () => {
     manager.findOne.mockImplementation(async (entity) =>
       entity.name === 'EmployeeAdvance'
         ? advance
-        : { departmentId: 'd', fullName: 'Employee' },
+        : { partyId: 'party-1', departmentId: 'd', fullName: 'Employee' },
     );
     manager.query.mockImplementation(async (sql) =>
       sql.includes('FOR UPDATE')

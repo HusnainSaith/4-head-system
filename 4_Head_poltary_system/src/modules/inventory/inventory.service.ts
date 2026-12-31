@@ -1,9 +1,14 @@
-import { Injectable, BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  Injectable,
+  BadRequestException,
+  NotFoundException,
+} from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { InventoryRepository } from './inventory.repository';
 import { ExpensesService } from '../expenses/expenses.service';
 import { StockMovementSourceEnum } from './enums/stock-movement.enum';
 import { StockType } from './enums/stock-type.enum';
+import { StockMovement } from './entities/stock-movement.entity';
 
 @Injectable()
 export class InventoryService {
@@ -11,6 +16,85 @@ export class InventoryService {
     private readonly inventoryRepo: InventoryRepository,
     private readonly expensesService: ExpensesService,
   ) {}
+
+  /** Amend a transaction in place using its net stock contribution, not a
+   * temporary full cancellation (which fails when purchases are consumed). */
+  async amendSourceMovement(
+    departmentId: string,
+    sourceType: StockMovementSourceEnum.PURCHASE | StockMovementSourceEnum.SALE,
+    sourceId: string,
+    quantityKg: number,
+    ratePerKg: number,
+    movementDate: Date,
+    manager: EntityManager,
+  ): Promise<{ currentWac: number }> {
+    const balance = await this.inventoryRepo.getBalance(departmentId, manager);
+    const movements = await this.inventoryRepo.findSourceMovements(
+      departmentId,
+      sourceType,
+      sourceId,
+      manager,
+    );
+    if (!movements.length)
+      throw new BadRequestException('Original stock movement was not found');
+    if (
+      movements.some((m) => m.stockType && m.stockType !== StockType.STANDARD)
+    )
+      throw new BadRequestException('Transaction has an unexpected stock type');
+    const incoming = (m: StockMovement) =>
+      ['purchase_in', 'transfer_in', 'opening_stock', 'dressing_in'].includes(
+        m.movementType,
+      );
+    const oldQuantity = movements.reduce(
+      (n, m) => n + (incoming(m) ? 1 : -1) * Number(m.quantityKg),
+      0,
+    );
+    const purchase = sourceType === StockMovementSourceEnum.PURCHASE;
+    const nextQuantity = Number(
+      (
+        Number(balance.quantityKg) +
+        (purchase ? quantityKg : -quantityKg) -
+        oldQuantity
+      ).toFixed(3),
+    );
+    if (nextQuantity < 0)
+      throw new BadRequestException('This edit would leave insufficient stock');
+    const currentWac = Number(balance.wac);
+    const oldValue = movements.reduce(
+      (n, m) =>
+        n + (incoming(m) ? 1 : -1) * Number(m.quantityKg) * Number(m.ratePerKg),
+      0,
+    );
+    const movementRate = purchase ? ratePerKg : currentWac;
+    const nextValue =
+      Number(balance.quantityKg) * currentWac -
+      oldValue +
+      (purchase ? 1 : -1) * quantityKg * movementRate;
+    const nextWac =
+      nextQuantity === 0 ? 0 : Math.max(0, nextValue / nextQuantity);
+    await this.inventoryRepo.updateBalance(
+      departmentId,
+      nextQuantity.toFixed(3),
+      nextWac.toFixed(4),
+      manager,
+    );
+    await manager.delete(StockMovement, { departmentId, sourceType, sourceId });
+    await this.inventoryRepo.saveMovement(
+      {
+        departmentId,
+        sourceType,
+        sourceId,
+        movementType: purchase ? 'purchase_in' : 'sale_out',
+        quantityKg: quantityKg.toFixed(3),
+        ratePerKg: movementRate.toFixed(4),
+        resultingWac: nextWac.toFixed(4),
+        movementDate,
+        stockType: StockType.STANDARD,
+      },
+      manager,
+    );
+    return { currentWac };
+  }
 
   private recalculateWac(
     existing_qty: number,
@@ -55,6 +139,7 @@ export class InventoryService {
       newQty.toFixed(3),
       newWac.toFixed(4),
       manager,
+      stockType,
     );
     await this.inventoryRepo.saveMovement(
       {
@@ -459,8 +544,18 @@ export class InventoryService {
     return this.inventoryRepo.sumWriteoffQuantity(departmentId, from, to);
   }
 
-  sumMovementQuantity(departmentId: string, movementTypes: string[], from: Date, to: Date) {
-    return this.inventoryRepo.sumMovementQuantity(departmentId, movementTypes, from, to);
+  sumMovementQuantity(
+    departmentId: string,
+    movementTypes: string[],
+    from: Date,
+    to: Date,
+  ) {
+    return this.inventoryRepo.sumMovementQuantity(
+      departmentId,
+      movementTypes,
+      from,
+      to,
+    );
   }
 
   async deleteWriteoff(
@@ -469,7 +564,11 @@ export class InventoryService {
     actorId: string,
     manager: EntityManager,
   ) {
-    const item = await this.inventoryRepo.findWriteoff(id, departmentId, manager);
+    const item = await this.inventoryRepo.findWriteoff(
+      id,
+      departmentId,
+      manager,
+    );
     if (!item) throw new NotFoundException('Shrinkage record not found');
     await this.applyPurchaseIn(
       departmentId,
@@ -505,7 +604,10 @@ export class InventoryService {
         quantityKg: dto.quantityKg ?? Number(old.quantityKg),
         ratePerKg:
           dto.ratePerKg ??
-          Number(old.ratePerKg ?? Number(old.valuationAmount) / Number(old.quantityKg)),
+          Number(
+            old.ratePerKg ??
+              Number(old.valuationAmount) / Number(old.quantityKg),
+          ),
         reason: dto.reason ?? old.reason,
         note: dto.note ?? old.note,
         writeoffDate: dto.writeoffDate ?? String(old.writeoffDate),

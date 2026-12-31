@@ -18,6 +18,9 @@ vi.mock("@/store/apiSlice", async () => {
         return { data: { data: [] } };
       },
       tagTypes: [
+        "Party",
+        "PartyStatement",
+        "DepartmentBalance",
         "Employee",
         "EmployeeAdvance",
         "EmployeeBonus",
@@ -50,6 +53,43 @@ describe("employeesApi", () => {
   beforeEach(() => {
     requests.length = 0;
     store.dispatch(api.util.resetApiState());
+  });
+  it("enables the unified account and refreshes salary availability", async () => {
+    await dispatch(api.endpoints.getSalaryAccount.initiate("e1"));
+    requests.length = 0;
+    await dispatch(api.endpoints.enableEmployeePaymentAccount.initiate("e1"));
+    expect(requests).toEqual(
+      expect.arrayContaining([
+        { url: "/employees/e1/payment-account", method: "POST" },
+      ]),
+    );
+    await vi.waitFor(() =>
+      expect(
+        requests.some(
+          (request) => request.url === "/employees/e1/salary-account",
+        ),
+      ).toBe(true),
+    );
+  });
+  it("refreshes salary availability after confirming an advance", async () => {
+    await dispatch(api.endpoints.getSalaryAccount.initiate("e1"));
+    requests.length = 0;
+    await dispatch(
+      api.endpoints.confirmAdvance.initiate({
+        employeeId: "e1",
+        advanceId: "a1",
+        paymentMethod: "cash",
+        cashAccountId: "cash",
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(requests.map((request) => request.url)).toEqual(
+        expect.arrayContaining([
+          "/employees/e1/advances/a1/confirm",
+          "/employees/e1/salary-account",
+        ]),
+      ),
+    );
   });
   it("passes employee department filter", async () => {
     await dispatch(

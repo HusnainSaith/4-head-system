@@ -4,6 +4,7 @@ import { Repository, DeepPartial, EntityManager } from 'typeorm';
 import { Expense } from './entities/expense.entity';
 import { ExpenseCategory } from './entities/expense-category.entity';
 import { IExpensesRepository } from './interfaces/expenses-repository.interface';
+import { sumManualInvestorProfitExpense } from '../investor-management/manual-profit-expense';
 
 @Injectable()
 export class ExpensesRepository implements IExpensesRepository {
@@ -65,7 +66,10 @@ export class ExpensesRepository implements IExpensesRepository {
     if (from) query.andWhere('e.expense_date >= :from', { from });
     if (to) query.andWhere('e.expense_date <= :to', { to });
     const result = await query.getRawOne<{ sum: string }>();
-    return Number(result?.sum ?? 0).toFixed(2);
+    const investorProfit = await sumManualInvestorProfitExpense(
+      this.expenseRepo.manager, departmentId, from, to,
+    );
+    return (Number(result?.sum ?? 0) + investorProfit).toFixed(2);
   }
 
   async findCategoryByName(name: string): Promise<ExpenseCategory> {

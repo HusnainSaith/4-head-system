@@ -296,7 +296,10 @@ export class LedgerService {
             new Date(to),
           )
         : 0;
-    return this.fromCents(sumCents + Math.round(pending * 100));
+    const legacyProfit = accountCode === 'operating_expense' && excludedSourceType !== 'investor_capital'
+      ? await this.ledgerRepo.legacyManualInvestorProfit(departmentId, from, to) : 0;
+    return this.fromCents(sumCents + Math.round(pending * 100) +
+      Math.round(legacyProfit * 100) * (entryType === 'debit' ? 1 : -1));
   }
 
   private toCents(value: string): number {

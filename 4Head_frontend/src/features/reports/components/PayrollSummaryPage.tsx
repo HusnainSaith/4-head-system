@@ -1,3 +1,4 @@
+import { PrintReportButton } from '@/components/common/PrintReportButton';
 import { useState } from "react";
 import { DataTable, type DataTableColumn } from "@/components/common/DataTable";
 import { ErrorState } from "@/components/common/ErrorState";
@@ -44,7 +45,7 @@ export function PayrollSummaryPage() {
   if (q.isLoading) return <PageSkeleton rows={5} />;
   return (
     <PageContainer>
-      <PageHeader title="Payroll Summary" />
+      <PageHeader title="Payroll Summary" actions={<PrintReportButton disabled={q.isFetching || q.isError} />} />
       <DateRange from={from} to={to} onFrom={setFrom} onTo={setTo} />
       <DepartmentFilter
         value={department}

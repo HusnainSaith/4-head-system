@@ -1,3 +1,5 @@
+import { printDocument } from "@/lib/print-document";
+import { partyStatementPrintHtml } from "../statement-print";
 import {
   useUpdateSaleMutation as useUpdateWastageSaleMutation,
   useUpdatePurchaseMutation as useUpdateWastagePurchaseMutation,
@@ -107,48 +109,6 @@ const money = new Intl.NumberFormat("en-PK", {
   currency: "PKR",
   minimumFractionDigits: 2,
 });
-
-function printStatement(startDate: string, endDate: string) {
-  const statement = document.querySelector<HTMLElement>(".statement-print");
-  const printWindow = window.open("", "_blank");
-
-  if (!statement || !printWindow) {
-    window.print();
-    return;
-  }
-
-  const styles = Array.from(
-    document.querySelectorAll<HTMLStyleElement | HTMLLinkElement>(
-      'style, link[rel="stylesheet"]',
-    ),
-  )
-    .map((style) => style.outerHTML)
-    .join("\n");
-
-  printWindow.document.open();
-  printWindow.document.write(`
-    <!doctype html>
-    <html>
-      <head>
-        <title>4Head ERP</title>
-        ${styles}
-      </head>
-      <body>
-        <header class="statement-print-header">
-          <h1>Account History</h1>
-          <p>For the Period From, <strong>${startDate}</strong> to <strong>${endDate}</strong></p>
-        </header>
-        ${statement.outerHTML}
-      </body>
-    </html>
-  `);
-  printWindow.document.close();
-  printWindow.addEventListener("afterprint", () => printWindow.close(), {
-    once: true,
-  });
-  printWindow.focus();
-  printWindow.print();
-}
 
 // ---------------------------------------------------------------------------
 // Balance badge — sign convention:
@@ -680,7 +640,10 @@ function TransactionEditDialog({
 // Main page
 // ---------------------------------------------------------------------------
 
-export function PartyStatementPage() {
+export function PartyStatementPage({
+  partyId,
+  employeeView = false,
+}: { partyId?: string; employeeView?: boolean } = {}) {
   const navigate = useNavigate();
   const departmentsQuery = useListDepartmentsQuery();
   const departmentTypeFor = (departmentId: string) =>
@@ -695,7 +658,9 @@ export function PartyStatementPage() {
   const [deleteShopPurchase] = useDeleteShopPurchaseMutation();
   const [deleteSupplySale] = useDeleteSupplySaleMutation();
   const [deleteSupplyPurchase] = useDeleteSupplyPurchaseMutation();
-  const { id } = useParams<{ id: string }>();
+  const { id: routeId } = useParams<{ id: string }>();
+  const id = partyId ?? routeId;
+  const StatementContainer = employeeView ? "section" : PageContainer;
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
@@ -1055,27 +1020,31 @@ export function PartyStatementPage() {
   const periodClosingBalance = entries.at(-1)?.runningBalance ?? "0.00";
 
   return (
-    <PageContainer className="statement-print">
+    <StatementContainer
+      className={employeeView ? "statement-print space-y-6" : "statement-print"}
+    >
       <PageHeader
-        title={partyData.name}
+        title={employeeView ? "Employee account statement" : partyData.name}
         description={
           <span className="print:hidden">
             {partyTypeLabels[partyData.partyType]}
           </span>
         }
         breadcrumb={
-          <Link
-            to="/parties"
-            className="print:hidden inline-flex items-center gap-1 hover:underline"
-          >
-            <ArrowLeft className="h-3 w-3" aria-hidden />
-            Parties
-          </Link>
+          employeeView ? undefined : (
+            <Link
+              to="/parties"
+              className="print:hidden inline-flex items-center gap-1 hover:underline"
+            >
+              <ArrowLeft className="h-3 w-3" aria-hidden />
+              Parties
+            </Link>
+          )
         }
         actions={
           <div className="flex flex-wrap items-center gap-2 print:hidden">
             <BalanceBadge balance={closingBalance} />
-            {!isInternal ? (
+            {!isInternal && !employeeView ? (
               <>
                 <Button
                   variant="outline"
@@ -1157,8 +1126,19 @@ export function PartyStatementPage() {
       <div className="flex justify-end print:hidden">
         <Button
           variant="outline"
-          disabled={!hasStatementPeriod}
-          onClick={() => printStatement(startDate, endDate)}
+          disabled={!hasStatementPeriod || filteredStatementQuery.isFetching}
+          onClick={() =>
+            void printDocument(
+              partyStatementPrintHtml(
+                partyData.name,
+                startDate,
+                endDate,
+                entries,
+                filteredStatementQuery.data?.data.closingBalance ??
+                  periodClosingBalance,
+              ),
+            )
+          }
           title={
             hasStatementPeriod
               ? "Print statement for the selected dates"
@@ -1242,7 +1222,7 @@ export function PartyStatementPage() {
           departmentOptions={departmentOptions}
         />
       ) : null}
-    </PageContainer>
+    </StatementContainer>
   );
 }
 import { formatPartyBalance } from "../party-balance";

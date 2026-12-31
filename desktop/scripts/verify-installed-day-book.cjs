@@ -16,8 +16,17 @@ const jwt=require('../../4_Head_poltary_system/node_modules/jsonwebtoken');
  const data=await get(`/brokerage/${kind}s?from=2026-10-12&to=2026-10-12&limit=2&page=1`);assert.equal(data.pagination.total,expected.count);assert.equal(Number(data.summary.totalAmount),Number(expected.amount));results.push({kind,rows:expected.count,total:expected.amount});
  }
  const book=await get('/reports/day-book?from=2026-10-01&to=2026-10-18');
- assert.equal(book.transactionCount,book.transactions.length);const keys=new Set(book.transactions.filter(t=>t.partyId).map(t=>`${t.departmentId}:${t.partyId}`));assert.equal(book.partyCount,keys.size);
+ assert.equal(book.transactionCount,book.transactions.length);const keys=new Set([...book.transactions,...book.activity].filter(t=>t.partyId).map(t=>`${t.departmentId}:${t.partyId}`));assert.equal(book.partyCount,keys.size);
  for(const party of book.parties){assert(keys.has(`${party.departmentId}:${party.partyId}`));assert(Math.abs(Number(party.openingBalance)+Number(party.periodCredit)-Number(party.periodDebit)-Number(party.closingBalance))<0.01);}
- const report={version:require('../package.json').version,passed:true,results,dayBookTransactions:book.transactionCount,participatingAccounts:book.partyCount};fs.writeFileSync(path.resolve(__dirname,'../../qa-artifacts/installed-day-book-1.0.25.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2));
+ const verified=[];
+ for(const range of [['2026-09-01','2026-09-30'],['2026-10-01','2026-10-18']]){
+ const started=performance.now(),data=await get('/reports/day-book?from='+range[0]+'&to='+range[1]);
+ const {rows}=await c.query("SELECT party_id,department_id,entry_date::text AS date,entry_type,amount::text FROM ledger_entries WHERE party_id IS NOT NULL AND entry_date BETWEEN $1 AND $2 ORDER BY entry_date",range);
+ assert.equal(rows.length,data.activityCount);const accountTotals=new Map();for(const row of rows){const key=row.department_id+':'+row.party_id,totals=accountTotals.get(key)||{debit:0,credit:0};totals[row.entry_type]+=Number(row.amount);accountTotals.set(key,totals);}
+ for(const party of data.parties){const expected=accountTotals.get(party.departmentId+':'+party.partyId)||{debit:0,credit:0};assert(Math.abs(expected.debit-Number(party.periodDebit))<0.01);assert(Math.abs(expected.credit-Number(party.periodCredit))<0.01);assert(Math.abs(Number(party.periodNet)-expected.credit+expected.debit)<0.01);}
+ const abad=data.parties.find(p=>p.partyName==='Abad Fareed');if(range[0]==='2026-09-01'){assert.equal(Number(abad.paymentsReceived),273458);assert.equal(Number(abad.periodDebit),808606);assert.equal(Number(abad.closingBalance),-535148);const statement=await get('/parties/'+abad.partyId+'/statement?startDate=2026-09-01&endDate=2026-09-30');assert.equal(Number(statement.closingBalance),-535148);}
+ verified.push({range,activity:data.activityCount,activeAccounts:data.partyCount,milliseconds:Math.round(performance.now()-started)});
+ }
+ const report={verified,version:require('../package.json').version,passed:true,results,dayBookTransactions:book.transactionCount,participatingAccounts:book.partyCount};fs.writeFileSync(path.resolve(__dirname,'../../qa-artifacts/installed-day-book-'+require('../package.json').version+'.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2));
  }finally{await c.end();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -7,9 +7,13 @@ import { PAYROLL_REPORT_DATE } from '../employees/payroll-report-date';
 import { ChartOfAccount } from './entities/chart-of-account.entity';
 import { CashAccount } from '../accounts/entities/cash-account.entity';
 import { BadRequestException } from '@nestjs/common';
+import { sumManualInvestorProfitExpense } from '../investor-management/manual-profit-expense';
 
 @Injectable()
 export class LedgerRepository {
+  legacyManualInvestorProfit(departmentId: string, from: string, to: string) {
+    return sumManualInvestorProfitExpense(this.ledgerRepo.manager, departmentId, from, to, false, true);
+  }
   pendingPayrollBonuses(departmentId: string, from: Date, inclusiveTo: Date) {
     const end = new Date(inclusiveTo);
     end.setUTCDate(end.getUTCDate() + 1);

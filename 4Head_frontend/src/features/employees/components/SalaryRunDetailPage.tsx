@@ -99,9 +99,7 @@ export function SalaryRunDetailPage() {
             )}
           </div>
           <div className="flex justify-between">
-            <span>
-              Advances recovered (backend total; itemized linkage is not stored)
-            </span>
+            <span>Advances recovered</span>
             <span>-{money.format(Number(run.totalAdvancesDeducted))}</span>
           </div>
           <div className="flex justify-between">
@@ -111,16 +109,34 @@ export function SalaryRunDetailPage() {
             </span>
             <span>-{money.format(Number(run.manualDeduction ?? 0))}</span>
           </div>
-          <div className="flex justify-between border-t pt-2 text-lg font-semibold">
-            <span>Net payable</span>
-            <span>{money.format(Number(run.netPayable))}</span>
+          <div className="flex justify-between">
+            <span>Applied to employee receivable</span>
+            <span>
+              -
+              {money.format(
+                Number(run.balanceApplied ?? run.partyOffsetAmount ?? 0),
+              )}
+            </span>
           </div>
-          {run.paymentStatus !== "paid" ? (
+          <div className="flex justify-between border-t pt-2 text-lg font-semibold">
+            <span>Available to withdraw</span>
+            <span>
+              {money.format(
+                run.availableToWithdraw !== undefined
+                  ? Number(run.availableToWithdraw)
+                  : Number(run.netPayable) - Number(run.amountPaid ?? 0),
+              )}
+            </span>
+          </div>
+          {run.paymentStatus !== "paid" &&
+          run.availableToWithdraw !== "0.00" ? (
             <Button onClick={() => setOpen(true)}>Mark as Paid</Button>
-          ) : (
+          ) : run.paidDate ? (
             <p>
               Paid {String(run.paidDate).slice(0, 10)} via {run.paymentMethod}
             </p>
+          ) : (
+            <p>Settled through payroll deductions or receivable offset.</p>
           )}
         </CardContent>
       </Card>

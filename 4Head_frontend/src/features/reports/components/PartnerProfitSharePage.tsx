@@ -1,3 +1,4 @@
+import { PrintReportButton } from "@/components/common/PrintReportButton";
 import { useState } from "react";
 import { useSelector } from "react-redux";
 import { selectCurrentUser } from "@/features/auth/authSlice";
@@ -9,6 +10,8 @@ import {
   DialogTitle,
   DialogFooter,
 } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import { getApiErrorMessage } from "@/lib/api-error";
 import type { PartnerProfitShare } from "../types";
@@ -35,6 +38,24 @@ export function PartnerProfitSharePage() {
   >(null);
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
+  const [postFrom, setPostFrom] = useState("");
+  const [postTo, setPostTo] = useState("");
+  const validDate = (value: string) =>
+    /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    Number.isFinite(Date.parse(value)) &&
+    new Date(value).toISOString().slice(0, 10) === value;
+  const validPeriod =
+    validDate(postFrom) && validDate(postTo) && postFrom <= postTo;
+  const preview = useGetPartnerProfitShareQuery(
+    { startDate: postFrom, endDate: postTo },
+    { skip: !posting || !validPeriod },
+  );
+  const selectedPreview =
+    validPeriod && !preview.isFetching && !preview.isError
+      ? (preview.currentData ?? preview.data)?.data.departments.find(
+          (item) => item.departmentId === posting?.departmentId,
+        )
+      : undefined;
   const q = useGetPartnerProfitShareQuery({
     startDate: from || undefined,
     endDate: to || undefined,
@@ -42,7 +63,10 @@ export function PartnerProfitSharePage() {
   if (q.isLoading) return <PageSkeleton rows={4} />;
   return (
     <PageContainer>
-      <PageHeader title="Partner Profit Share" />
+      <PageHeader
+        title="Partner Profit Share"
+        actions={<PrintReportButton disabled={q.isFetching || q.isError} />}
+      />
       <DateRange from={from} to={to} onFrom={setFrom} onTo={setTo} />
       {q.isError || !q.data ? (
         <ErrorState
@@ -89,7 +113,19 @@ export function PartnerProfitSharePage() {
                       q.isFetching ||
                       postState.isLoading
                     }
-                    onClick={() => setPosting(department)}
+                    onClick={() => {
+                      const today = new Date();
+                      const last =
+                        to ||
+                        [
+                          today.getFullYear(),
+                          String(today.getMonth() + 1).padStart(2, "0"),
+                          String(today.getDate()).padStart(2, "0"),
+                        ].join("-");
+                      setPostFrom(from || last.slice(0, 7) + "-01");
+                      setPostTo(last);
+                      setPosting(department);
+                    }}
                   >
                     Post profit / loss to accounts
                   </Button>
@@ -128,16 +164,45 @@ export function PartnerProfitSharePage() {
           <DialogHeader>
             <DialogTitle>Post partner profit / loss</DialogTitle>
           </DialogHeader>
-          {posting && (
+          <Label htmlFor="posting-from">Posting from</Label>
+          <Input
+            id="posting-from"
+            type="date"
+            required
+            disabled={postState.isLoading}
+            value={postFrom}
+            onChange={(e) => setPostFrom(e.target.value)}
+          />
+          <Label htmlFor="posting-to">Posting to</Label>
+          <Input
+            id="posting-to"
+            type="date"
+            required
+            disabled={postState.isLoading}
+            value={postTo}
+            onChange={(e) => setPostTo(e.target.value)}
+          />
+          {!validPeriod ? (
+            <p role="alert">
+              Select valid From and To dates, with From on or before To.
+            </p>
+          ) : preview.isError ? (
+            <p role="alert">
+              The selected period could not be loaded. Change the dates or
+              reopen this dialog to retry.
+            </p>
+          ) : !selectedPreview ? (
+            <p role="status">Loading the selected period…</p>
+          ) : null}
+          {selectedPreview && (
             <>
               <p>
-                Record {money.format(Number(posting.netProfit))} for{" "}
-                {posting.departmentName}, from {from || "1970-01-01"} to{" "}
-                {to || new Date().toISOString().slice(0, 10)}, in the linked
-                partner accounts?
+                Record {money.format(Number(selectedPreview.netProfit))} for{" "}
+                {selectedPreview.departmentName}, from {postFrom} to {postTo},
+                in the linked partner accounts?
               </p>
               <ul>
-                {posting.partners.map((partner) => (
+                {selectedPreview.partners.map((partner) => (
                   <li key={partner.userId}>
                     {partner.partnerName}:{" "}
                     {money.format(Number(partner.profitShare))}
@@ -161,20 +226,37 @@ export function PartnerProfitSharePage() {
             </Button>
             <Button
               isLoading={postState.isLoading}
+              disabled={
+                !validPeriod ||
+                !selectedPreview?.configured ||
+                preview.isFetching ||
+                preview.isError
+              }
               onClick={() => {
-                if (!posting) return;
+                if (
+                  !posting ||
+                  !selectedPreview?.configured ||
+                  !validPeriod ||
+                  preview.isFetching
+                )
+                  return;
                 void post({
                   departmentId: posting.departmentId,
-                  startDate: from || undefined,
-                  endDate: to || undefined,
-                  expectedNetProfit: posting.netProfit,
+                  startDate: postFrom,
+                  endDate: postTo,
+                  expectedNetProfit: selectedPreview.netProfit,
                 })
                   .unwrap()
                   .then((result) => {
                     toast.success(result.data.message);
+                    setFrom(postFrom);
+                    setTo(postTo);
                     setPosting(null);
                   })
-                  .catch((error) => toast.error(getApiErrorMessage(error)));
+                  .catch((error) => {
+                    toast.error(getApiErrorMessage(error));
+                    void preview.refetch?.();
+                  });
               }}
             >
               Confirm posting

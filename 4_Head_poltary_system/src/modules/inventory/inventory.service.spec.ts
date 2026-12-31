@@ -158,6 +158,7 @@ describe('InventoryService', () => {
       '25.000',
       '100.0000',
       expect.anything(),
+      'standard',
     );
     expect(expensesService.reverseSystemExpenses).toHaveBeenCalledWith(
       'stock_writeoff',

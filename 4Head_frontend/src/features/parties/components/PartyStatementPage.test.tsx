@@ -208,17 +208,8 @@ describe("PartyStatementPage", () => {
   });
 
   it("shows receivable/payable totals and prints the statement", async () => {
-    const printWindow = {
-      document: {
-        open: vi.fn(),
-        write: vi.fn(),
-        close: vi.fn(),
-      },
-      addEventListener: vi.fn(),
-      focus: vi.fn(),
-      print: vi.fn(),
-    } as unknown as Window;
-    vi.spyOn(window, "open").mockReturnValue(printWindow);
+    const openPreview = vi.fn().mockResolvedValue(undefined);
+    window.desktopPrinting = { open: openPreview };
     setupSuccessfulQueries();
     renderPage();
     expect(screen.getByText("Receivable from party")).toBeInTheDocument();
@@ -231,18 +222,13 @@ describe("PartyStatementPage", () => {
     await userEvent.click(
       screen.getByRole("button", { name: /print statement/i }),
     );
-    expect(printWindow.document.write).toHaveBeenCalledWith(
-      expect.stringContaining("<title>4Head ERP</title>"),
+    expect(openPreview).toHaveBeenCalledWith(
+      expect.stringContaining("<h1>Account statement</h1>"),
+      false,
     );
-    expect(printWindow.document.write).toHaveBeenCalledWith(
-      expect.stringContaining("<h1>Account History</h1>"),
-    );
-    expect(printWindow.document.write).toHaveBeenCalledWith(
-      expect.stringContaining(
-        "For the Period From, <strong>2025-01-01</strong> to <strong>2025-03-31</strong>",
-      ),
-    );
-    expect(printWindow.print).toHaveBeenCalled();
+    expect(openPreview.mock.calls[0][0]).toContain("2025-01-01 to 2025-03-31");
+    expect(openPreview.mock.calls[0][0]).not.toContain("<button");
+    delete window.desktopPrinting;
     vi.restoreAllMocks();
   });
 
@@ -688,4 +674,38 @@ describe("Statement department routing", () => {
       await waitFor(() => expect(remove).toHaveBeenCalledWith("src-1"));
     },
   );
+});
+
+describe("Employee embedded statement", () => {
+  it("uses the linked party ID within an employee route and keeps payment actions", () => {
+    setupSuccessfulQueries([], makeParty({ partyType: PartyType.EMPLOYEE }));
+    render(
+      <Provider store={buildStore()}>
+        <MemoryRouter initialEntries={["/employees/employee-1"]}>
+          <Routes>
+            <Route
+              path="/employees/:id"
+              element={<PartyStatementPage partyId="party-1" employeeView />}
+            />
+          </Routes>
+        </MemoryRouter>
+      </Provider>,
+    );
+    expect(partiesApiModule.useGetPartyQuery).toHaveBeenCalledWith("party-1", {
+      skip: false,
+    });
+    expect(screen.getByText("Employee account statement")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Record payment" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /^edit$/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /^delete$/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: "Parties" }),
+    ).not.toBeInTheDocument();
+  });
 });

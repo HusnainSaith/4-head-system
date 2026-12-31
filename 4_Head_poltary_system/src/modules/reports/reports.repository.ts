@@ -14,6 +14,7 @@ import { LedgerEntry } from '../ledger/entities/ledger-entry.entity';
 import { StockBalance } from '../inventory/entities/stock-balance.entity';
 import { Expense } from '../expenses/entities/expense.entity';
 import { SalaryRun } from '../employees/entities/salary-run.entity';
+import { BrokeragePurchase } from '../brokerage/entities/brokerage-purchase.entity';
 import { BrokerageSale } from '../brokerage/entities/brokerage-sale.entity';
 import { SupplySale } from '../supply/entities/supply-sale.entity';
 import { WastageSale } from '../wastage/entities/wastage-sale.entity';
@@ -36,6 +37,7 @@ import { pendingPayrollBonuses } from '../employees/pending-payroll-bonuses';
 import { PAYROLL_REPORT_DATE } from '../employees/payroll-report-date';
 import { EmployeeBonus } from '../employees/entities/employee-bonus.entity';
 import { salaryBalancesWithBonuses } from '../employees/salary-bonus-balance';
+import { sumManualInvestorProfitExpense } from '../investor-management/manual-profit-expense';
 
 @Injectable()
 export class ReportsRepository {
@@ -245,6 +247,37 @@ export class ReportsRepository {
     return brokerage + supply + wastage + shop;
   }
 
+  async sumConsolidatedCogs(from: Date, to: Date): Promise<number> {
+    const total = await this.sumLedgerAccount(
+      null,
+      ['cogs'],
+      'debit',
+      from,
+      to,
+      'internal_transfer',
+    );
+    const brokerage = await this.departmentRepo.findOne({
+      where: { type: 'BROKERAGE' },
+    });
+    if (!brokerage) return total;
+    const oldCost = await this.sumLedgerAccount(
+      brokerage.id,
+      ['cogs'],
+      'debit',
+      from,
+      to,
+      'internal_transfer',
+    );
+    const purchaseCost = await this.sumTableByDepartment(
+      this.departmentRepo.manager.getRepository(BrokeragePurchase),
+      brokerage.id,
+      from,
+      to,
+      'purchaseDate',
+    );
+    return total - oldCost + purchaseCost;
+  }
+
   async sumInternalTransferRevenue(from: Date, to: Date): Promise<number> {
     const result = await this.internalTransferRepo
       .createQueryBuilder('it')
@@ -443,18 +476,31 @@ export class ReportsRepository {
               from,
               to,
             );
-        const cogs = supply
-          ? Number(
-              await supply.sumActivePurchaseTotal(start, end, department.id),
-            )
-          : await this.sumLedgerAccount(
-              department.id,
-              ['cogs'],
-              'debit',
-              from,
-              to,
-              'internal_transfer',
-            );
+        const cogs =
+          department.type === 'BROKERAGE'
+            ? await this.sumTableByDepartment(
+                manager.getRepository(BrokeragePurchase),
+                department.id,
+                from,
+                to,
+                'purchaseDate',
+              )
+            : supply
+              ? Number(
+                  await supply.sumActivePurchaseTotal(
+                    start,
+                    end,
+                    department.id,
+                  ),
+                )
+              : await this.sumLedgerAccount(
+                  department.id,
+                  ['cogs'],
+                  'debit',
+                  from,
+                  to,
+                  'internal_transfer',
+                );
         const otherIncome = supply
           ? 0
           : await this.sumLedgerAccount(
@@ -510,15 +556,18 @@ export class ReportsRepository {
     departmentId: string,
     from: Date,
     to: Date,
+    dateField: 'saleDate' | 'purchaseDate' = 'saleDate',
   ): Promise<number> {
     const query = repo
       .createQueryBuilder('sale')
       .select('COALESCE(SUM(sale.totalAmount), 0)', 'sum')
       .where('sale.department_id = :departmentId', { departmentId })
-      .andWhere('sale.sale_date >= :from', {
+      .andWhere(`sale.${dateField} >= :from`, {
         from: from.toISOString().slice(0, 10),
       })
-      .andWhere('sale.sale_date < :to', { to: to.toISOString().slice(0, 10) })
+      .andWhere(`sale.${dateField} < :to`, {
+        to: to.toISOString().slice(0, 10),
+      })
       .andWhere('sale.deleted_at IS NULL');
     if (repo.metadata.findColumnWithPropertyName('status'))
       query.andWhere('sale.status NOT IN (:...cancelledStatuses)', {
@@ -530,7 +579,7 @@ export class ReportsRepository {
     return Number(result?.sum ?? 0);
   }
 
-  /** Expense records are authoritative; imported ledgers can contain retries. */
+  /** Expense records plus ledger-only manual investor profit; avoid imported expense retries. */
   private async sumDepartmentExpenses(
     departmentId: string,
     from: Date,
@@ -551,7 +600,11 @@ export class ReportsRepository {
     if (sourceType)
       query.andWhere('expense.sourceType = :sourceType', { sourceType });
     const result = await query.getRawOne<{ sum: string }>();
-    return Number(result?.sum ?? 0);
+    const investorProfit = sourceType ? 0 : await sumManualInvestorProfitExpense(
+      this.expenseRepo.manager, departmentId,
+      from.toISOString().slice(0, 10), to.toISOString().slice(0, 10), true,
+    );
+    return Number(result?.sum ?? 0) + investorProfit;
   }
 
   async sumLedgerAccount(
@@ -597,7 +650,13 @@ export class ReportsRepository {
             to,
           )
         : 0;
-    return parseFloat(result.sum || '0') + pending;
+    const legacyProfit = accountCodes.includes('operating_expense') &&
+      !accountCodes.includes('retained_earnings') && excludeSourceType !== 'investor_capital'
+      ? await sumManualInvestorProfitExpense(
+          this.ledgerRepo.manager, departmentId,
+          from.toISOString().slice(0, 10), to.toISOString().slice(0, 10), true, true,
+        ) : 0;
+    return parseFloat(result.sum || '0') + pending + (entryType === 'debit' ? legacyProfit : -legacyProfit);
   }
 
   async getOutstandingBalances(departmentId?: string) {

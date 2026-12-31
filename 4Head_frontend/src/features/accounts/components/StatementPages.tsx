@@ -1,3 +1,8 @@
+import {
+  printDocument,
+  reportDocument,
+  escapePrintText,
+} from "@/lib/print-document";
 import { useMemo, useState } from "react";
 import { Download, Printer } from "lucide-react";
 import { useParams, useSearchParams } from "react-router-dom";
@@ -17,15 +22,25 @@ import type {
   BankMethod,
   CashAccount,
 } from "../types";
-
 const today = new Date().toISOString().slice(0, 10);
 const yearStart = `${new Date().getFullYear()}-01-01`;
 const money = new Intl.NumberFormat("en-PK", {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
 });
-
-function Statement({ data, title }: { data: AccountStatement; title: string }) {
+function Statement({
+  data,
+  title,
+  from,
+  to,
+  loading,
+}: {
+  data: AccountStatement;
+  title: string;
+  from: string;
+  to: string;
+  loading?: boolean;
+}) {
   const csv = () => {
     const header = [
       "Date",
@@ -70,9 +85,26 @@ function Statement({ data, title }: { data: AccountStatement; title: string }) {
     [data.transactions],
   );
   return (
-    <>
+    <section data-account-statement>
       <div className="mb-4 flex flex-wrap justify-end gap-2 print:hidden">
-        <Button variant="outline" onClick={() => window.print()}>
+        <Button
+          variant="outline"
+          disabled={loading}
+          onClick={(event) => {
+            const table = event.currentTarget
+              .closest("[data-account-statement]")
+              ?.querySelector("table");
+            if (table)
+              void printDocument(
+                reportDocument(
+                  title + " statement",
+                  `<header><div class="brand">4Head Poultry ERP / Accounts</div><h1>${escapePrintText(title)} statement</h1><p>${escapePrintText(from)} to ${escapePrintText(to)} · Amounts in Rs.</p></header>${table.outerHTML}`,
+                  true,
+                ),
+                true,
+              );
+          }}
+        >
           <Printer className="h-4 w-4" />
           Print
         </Button>
@@ -152,17 +184,19 @@ function Statement({ data, title }: { data: AccountStatement; title: string }) {
           </tfoot>
         </table>
       </div>
-    </>
+    </section>
   );
 }
-
 export function BankStatementPage() {
   const { id = "" } = useParams();
   const [params, setParams] = useSearchParams();
   const [from, setFrom] = useState(params.get("from") ?? yearStart);
   const [to, setTo] = useState(params.get("to") ?? today);
   const method = (params.get("method") || undefined) as BankMethod | undefined;
-  const q = useGetBankStatementQuery({ id, from, to, method }, { skip: !id, refetchOnMountOrArgChange: true });
+  const q = useGetBankStatementQuery(
+    { id, from, to, method },
+    { skip: !id, refetchOnMountOrArgChange: true },
+  );
   if (q.isLoading) return <PageSkeleton rows={6} />;
   if (q.isError || !q.data?.data)
     return (
@@ -199,11 +233,16 @@ export function BankStatementPage() {
           <option value="app">App</option>
         </select>
       </div>
-      <Statement data={q.data.data} title={account.bankName} />
+      <Statement
+        data={q.data.data}
+        loading={q.isFetching}
+        title={account.bankName}
+        from={from}
+        to={to}
+      />
     </PageContainer>
   );
 }
-
 export function CashStatementPage() {
   const { id = "" } = useParams();
   const [from, setFrom] = useState(yearStart);
@@ -234,7 +273,13 @@ export function CashStatementPage() {
         />
         <Input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
       </div>
-      <Statement data={q.data.data} title={account.accountName} />
+      <Statement
+        data={q.data.data}
+        loading={q.isFetching}
+        title={account.accountName}
+        from={from}
+        to={to}
+      />
     </PageContainer>
   );
 }

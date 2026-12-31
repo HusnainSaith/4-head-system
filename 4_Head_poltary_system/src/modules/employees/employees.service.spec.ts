@@ -73,7 +73,13 @@ describe('EmployeesService accounting', () => {
   const ledger = { post: jest.fn() } as unknown as jest.Mocked<LedgerService>;
   const service = new EmployeesService(repository, dataSource, ledger);
 
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => {
+    jest.clearAllMocks();
+    manager.findOne.mockImplementation(async () => ({
+      ...(await repository.findEmployeeById('employee-1')),
+      isActive: true,
+    }));
+  });
 
   it('posts a confirmed advance against employee advance and cash', async () => {
     const advance = {
@@ -86,11 +92,14 @@ describe('EmployeesService accounting', () => {
         departmentId: 'department-1',
       },
     };
-    manager.findOne.mockResolvedValueOnce(advance).mockResolvedValueOnce({
-      id: 'employee-1',
-      fullName: 'Employee One',
-      departmentId: 'department-1',
-    });
+    manager.findOne
+      .mockResolvedValueOnce({
+        id: 'employee-1',
+        partyId: 'party-1',
+        fullName: 'Employee One',
+        departmentId: 'department-1',
+      })
+      .mockResolvedValueOnce(advance);
     manager.save.mockImplementation(async (_entity, value) => value);
 
     await service.confirmAdvance('employee-1', 'advance-1', 'cash', 'owner-1', {
@@ -98,14 +107,14 @@ describe('EmployeesService accounting', () => {
     });
 
     expect(manager.findOne).toHaveBeenNthCalledWith(
-      1,
+      2,
       EmployeeAdvance,
       expect.objectContaining({
         where: { id: 'advance-1', employeeId: 'employee-1' },
         lock: { mode: 'pessimistic_write' },
       }),
     );
-    expect(manager.findOne.mock.calls[0]?.[1]).not.toHaveProperty('relations');
+    expect(manager.findOne.mock.calls[1]?.[1]).not.toHaveProperty('relations');
 
     expect(ledger.post).toHaveBeenCalledWith(
       expect.arrayContaining([

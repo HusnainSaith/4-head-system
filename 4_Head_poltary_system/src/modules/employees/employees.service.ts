@@ -8,18 +8,25 @@ import {
 } from '@nestjs/common';
 import { centsToMoney, moneyToCents } from '../../common/utils/money.util';
 import { DataSource, EntityManager, In } from 'typeorm';
-import { salaryBalancesWithBonuses } from './salary-bonus-balance';
+import { linkEmployeeLedger } from './employee-account-ledger';
+import { PostEntryDto } from '../ledger/ledger.service';
+import {
+  salaryBalancesWithBonuses,
+  salaryAvailability,
+} from './salary-bonus-balance';
 import { EmployeesRepository } from './employees.repository';
 import { CreateEmployeeDto } from './dto/create-employee.dto';
 import { UpdateEmployeeDto } from './dto/update-employee.dto';
 import { CreateAdvanceDto } from './dto/create-advance.dto';
 import { CreateBonusDto } from './dto/create-bonus.dto';
+import { UpdatePayrollDto } from './dto/update-payroll.dto';
 import { RunPayrollDto } from './dto/run-payroll.dto';
 import { EmployeeAdvance } from './entities/employee-advance.entity';
 import { EmployeeBonus } from './entities/employee-bonus.entity';
 import { SalaryRun } from './entities/salary-run.entity';
 import { LedgerService } from '../ledger/ledger.service';
 import { InvoicesService } from '../invoices/invoices.service';
+import { Invoice } from '../invoices/invoice.entity';
 import { NotificationsService } from '../notifications/notifications.service';
 import {
   publishBusinessDocument,
@@ -27,6 +34,10 @@ import {
 } from '../invoices/business-document.helper';
 import { UsersService } from '../users/users.service';
 import { Employee } from './entities/employee.entity';
+import { Party } from '../parties/entities/party.entity';
+import { User } from '../users/entities/user.entity';
+import { Department } from '../departments/entities/department.entity';
+import { PartyTypeEnum } from '../../common/types/party-type.enum';
 import { SalaryWithdrawal } from './entities/salary-withdrawal.entity';
 import { SalaryWithdrawalAllocation } from './entities/salary-withdrawal-allocation.entity';
 import { CreateSalaryWithdrawalDto } from './dto/create-salary-withdrawal.dto';
@@ -47,10 +58,191 @@ export class EmployeesService {
     @Optional() private readonly usersService?: UsersService,
   ) {}
 
+  /** Enable the employee payment ledger; payroll will offset its receivable. */
+  async enablePaymentAccount(id: string) {
+    const partyId = await this.dataSource.transaction(async (manager) => {
+      // Serialize concurrent requests to avoid duplicate accounts.
+      const employee = await manager.findOne(Employee, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!employee) throw new NotFoundException('Employee not found');
+      return this.ensureEmployeeAccount(manager, employee);
+    });
+    return {
+      success: true,
+      message: 'Employee payment account ready',
+      data: { partyId },
+    };
+  }
+
+  private async ensureEmployeeAccount(
+    manager: EntityManager,
+    employee: Employee,
+  ): Promise<string> {
+    if (employee.partyId) {
+      const party = await manager.findOne(Party, {
+        where: { id: employee.partyId },
+      });
+      if (!party)
+        throw new BadRequestException('Employee payment party is unavailable');
+      return party.id;
+    }
+    if (!employee.isActive)
+      throw new BadRequestException(
+        'Activate the employee before enabling payments',
+      );
+    if (!employee.departmentId)
+      throw new BadRequestException(
+        'Assign an employee department before enabling payments',
+      );
+    // User identity is authoritative even when an older party has a different role label.
+    let party: Party | undefined;
+    if (employee.userId) {
+      await manager.findOne(User, {
+        where: { id: employee.userId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      const matches = await manager.find(Party, {
+        where: { userId: employee.userId },
+        relations: ['departments'],
+      });
+      if (matches.length > 1)
+        throw new ConflictException(
+          'Multiple accounts exist for this employee user. Apply the employee account repair migration before registering.',
+        );
+      party = matches[0];
+      if (party) {
+        if (party.partyType === PartyTypeEnum.INTERNAL_DEPARTMENT)
+          throw new ConflictException(
+            'An internal department account cannot be used for an employee',
+          );
+        const owner = await manager.findOne(Employee, {
+          where: { partyId: party.id },
+          withDeleted: true,
+        });
+        if (owner && owner.id !== employee.id)
+          throw new ConflictException(
+            'This account already belongs to another employee',
+          );
+        party.partyType = PartyTypeEnum.EMPLOYEE;
+        party.departments = [...(party.departments ?? [])];
+        if (
+          !party.departments.some(
+            (department) => department.id === employee.departmentId,
+          )
+        )
+          party.departments.push({ id: employee.departmentId } as Department);
+        await manager.save(Party, party);
+      }
+    }
+    if (!party)
+      party = await manager.save(
+        Party,
+        manager.create(Party, {
+          userId: employee.userId,
+          partyType: PartyTypeEnum.EMPLOYEE,
+          name: employee.fullName.slice(0, 150),
+          phone: employee.phone?.slice(0, 30),
+          primaryDepartmentId: employee.departmentId,
+          departments: [{ id: employee.departmentId }],
+          openingBalance: '0.00',
+          notes: 'Payment account for employee ' + employee.id,
+        }),
+      );
+    await manager.update(Employee, employee.id, { partyId: party.id });
+    employee.partyId = party.id;
+    await linkEmployeeLedger(manager, employee.id);
+    return party.id;
+  }
+
+  private async postEmployeeEntries(
+    employee: Employee,
+    entries: PostEntryDto[],
+    manager: EntityManager,
+  ) {
+    const linked = entries.map((entry) => {
+      const internalOffset = entry.description?.startsWith(
+        'Salary applied to employee receivable for ',
+      );
+      const employeeEntry =
+        entry.accountCode === 'employee_salary_payable' ||
+        entry.accountCode === 'employee_advance';
+      return {
+        ...entry,
+        partyId: internalOffset
+          ? undefined
+          : employeeEntry
+            ? employee.partyId
+            : entry.partyId,
+      };
+    });
+    await this.ledgerService.post(linked, manager);
+  }
+
+  /** Cap salary withdrawals by the unified employee balance, including advances and party payments. */
+  private async availableEmployeeSalary(
+    employee: Employee,
+    savedRuns: SalaryRun[],
+    runs: SalaryRun[],
+    manager?: EntityManager,
+  ) {
+    const salary = runs.reduce(
+      (sum, run) =>
+        sum +
+        moneyToCents(run.netPayable) -
+        moneyToCents(run.amountPaid ?? '0'),
+      0n,
+    );
+    if (!employee.partyId) return salary;
+    const connection = manager ?? this.dataSource;
+    const [balance] = await connection.query(
+      "SELECT COALESCE(SUM(CASE WHEN entry_type='credit' THEN amount ELSE -amount END),0)::text AS amount FROM ledger_entries WHERE party_id=$1",
+      [employee.partyId],
+    );
+    // Bonuses entered after payroll may be projected before their accrual is posted.
+    const accruals: { source_id: string; amount: string }[] = savedRuns.length
+      ? await connection.query(
+          "SELECT le.source_id, SUM(CASE WHEN le.entry_type='credit' THEN le.amount ELSE -le.amount END)::text AS amount FROM ledger_entries le JOIN chart_of_accounts a ON a.id=le.account_id WHERE le.source_type='salary' AND le.source_id=ANY($1::uuid[]) AND a.code='employee_salary_payable' GROUP BY le.source_id",
+          [savedRuns.map((run) => run.id)],
+        )
+      : [];
+    const accrued = new Map(
+      accruals.map((row) => [row.source_id, moneyToCents(row.amount)]),
+    );
+    const savedNet = new Map(
+      savedRuns.map((run) => [run.id, moneyToCents(run.netPayable)]),
+    );
+    const unposted = runs.reduce((sum, run) => {
+      const actual = accrued.get(run.id) ?? savedNet.get(run.id) ?? 0n;
+      const extra = moneyToCents(run.netPayable) - actual;
+      return sum + (extra > 0n ? extra : 0n);
+    }, 0n);
+    const net = moneyToCents(balance?.amount ?? '0') + unposted;
+    return net <= 0n ? 0n : net < salary ? net : salary;
+  }
+
   async create(dto: CreateEmployeeDto) {
     const normalized = await this.validateLinkedEmployeeUser(dto);
     const employee = this.employeesRepository.createEmployee(normalized);
-    const saved = await this.employeesRepository.saveEmployee(employee);
+    const saved = await this.dataSource.transaction(async (manager) => {
+      await manager.findOne(User, {
+        where: { id: normalized.userId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (
+        await manager.findOne(Employee, {
+          where: { userId: normalized.userId },
+          withDeleted: true,
+        })
+      )
+        throw new ConflictException(
+          'An employee record already exists for this user',
+        );
+      const saved = await manager.save(Employee, employee);
+      if (saved.departmentId) await this.ensureEmployeeAccount(manager, saved);
+      return saved;
+    });
     return {
       success: true,
       message: 'Employee created successfully',
@@ -83,6 +275,10 @@ export class EmployeesService {
   async update(id: string, dto: UpdateEmployeeDto) {
     const existing = await this.employeesRepository.findEmployeeById(id);
     if (!existing) throw new NotFoundException('Employee not found');
+    if (dto.userId && existing.userId && dto.userId !== existing.userId)
+      throw new ConflictException(
+        'A registered employee cannot be reassigned to another user',
+      );
     const normalized = dto.userId
       ? await this.validateLinkedEmployeeUser(dto as CreateEmployeeDto, id)
       : dto;
@@ -171,18 +367,16 @@ export class EmployeesService {
     accountSelection?: PaymentAccountSelectionDto,
   ) {
     return this.dataSource.transaction(async (manager) => {
-      // Lock only the advance table. Loading the optional employee relation in
-      // the same FOR UPDATE query creates an outer join, which PostgreSQL
-      // correctly rejects as a lock target on its nullable side.
+      const employee = await manager.findOne(Employee, {
+        where: { id: employeeId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!employee) throw new NotFoundException('Employee not found');
       const advance = await manager.findOne(EmployeeAdvance, {
         where: { id: advanceId, employeeId },
         lock: { mode: 'pessimistic_write' },
       });
       if (!advance) throw new NotFoundException('Employee advance not found');
-      const employee = await manager.findOne(Employee, {
-        where: { id: employeeId },
-      });
-      if (!employee) throw new NotFoundException('Employee not found');
       if (advance.disbursementStatus === 'confirmed')
         throw new BadRequestException('Employee advance is already confirmed');
       if (!employee.departmentId)
@@ -194,6 +388,8 @@ export class EmployeesService {
         accountSelection ?? {},
         advance.amount,
       );
+      if (!employee.partyId)
+        await this.ensureEmployeeAccount(manager, employee);
       advance.disbursementStatus = 'confirmed';
       advance.confirmedAt = new Date();
       advance.paymentMethod = paymentMethod;
@@ -203,7 +399,8 @@ export class EmployeesService {
       );
       advance.updatedBy = updatedBy;
       const saved = await manager.save(EmployeeAdvance, advance);
-      await this.ledgerService.post(
+      await this.postEmployeeEntries(
+        employee,
         [
           {
             departmentId: employee.departmentId,
@@ -253,7 +450,9 @@ export class EmployeesService {
       'SELECT opening_balance FROM ' +
         table +
         ' WHERE id = $1 AND is_active = true AND deleted_at IS NULL' +
-        (method === 'cash' ? " AND is_shared = true AND account_name = 'Admin Cash Drawer'" : '') +
+        (method === 'cash'
+          ? " AND is_shared = true AND account_name = 'Admin Cash Drawer'"
+          : '') +
         ' FOR UPDATE',
       [id],
     );
@@ -283,6 +482,11 @@ export class EmployeesService {
     updatedBy: string,
   ) {
     return this.dataSource.transaction(async (manager) => {
+      const employee = await manager.findOne(Employee, {
+        where: { id: employeeId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!employee) throw new NotFoundException('Employee not found');
       const advance = await manager.findOne(EmployeeAdvance, {
         where: { id: advanceId, employeeId },
         lock: { mode: 'pessimistic_write' },
@@ -300,9 +504,6 @@ export class EmployeesService {
           ? moneyToCents(dto.amount.toFixed(2)) - moneyToCents(advance.amount)
           : -moneyToCents(advance.amount);
         if (delta !== 0n) {
-          const employee = await manager.findOne(Employee, {
-            where: { id: employeeId },
-          });
           if (!employee?.departmentId)
             throw new BadRequestException('Employee department is required');
           if (delta > 0n)
@@ -323,7 +524,8 @@ export class EmployeesService {
               : 'Advance deletion reversal',
             createdBy: updatedBy,
           };
-          await this.ledgerService.post(
+          await this.postEmployeeEntries(
+            employee,
             [
               {
                 ...common,
@@ -402,7 +604,42 @@ export class EmployeesService {
         lock: { mode: 'pessimistic_write' },
       });
       if (!lockedEmployee) throw new NotFoundException('Employee not found');
-      return manager.save(EmployeeBonus, bonus);
+      const saved = await manager.save(EmployeeBonus, bonus);
+      if (lockedEmployee.partyId) {
+        const date = new Date(dto.bonusDate);
+        const run = await manager.findOne(SalaryRun, {
+          where: {
+            employeeId,
+            periodMonth: date.getUTCMonth() + 1,
+            periodYear: date.getUTCFullYear(),
+          },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (run) {
+          const common = {
+            departmentId: lockedEmployee.departmentId,
+            amount: saved.amount,
+            entryDate: new Date(),
+            sourceType: 'salary',
+            sourceId: run.id,
+            description: 'Bonus recorded after payroll',
+            createdBy,
+          };
+          await this.postEmployeeEntries(
+            lockedEmployee,
+            [
+              { ...common, accountCode: 'payroll_expense', entryType: 'debit' },
+              {
+                ...common,
+                accountCode: 'employee_salary_payable',
+                entryType: 'credit',
+              },
+            ],
+            manager,
+          );
+        }
+      }
+      return saved;
     });
 
     if (this.notificationsService && createdBy)
@@ -509,7 +746,8 @@ export class EmployeesService {
             description: 'Bonus correction',
             createdBy: updatedBy,
           };
-          await this.ledgerService.post(
+          await this.postEmployeeEntries(
+            employee,
             [
               {
                 ...common,
@@ -572,78 +810,87 @@ export class EmployeesService {
   }
 
   async runPayroll(dto: RunPayrollDto, createdBy: string): Promise<SalaryRun> {
-    const existing = await this.employeesRepository.findSalaryRun(
-      dto.employeeId,
-      dto.periodMonth,
-      dto.periodYear,
-    );
-    if (existing) {
-      throw new ConflictException(
-        `Salary run already exists for period ${dto.periodMonth}/${dto.periodYear}`,
-      );
-    }
-
-    const employee = await this.employeesRepository.findEmployeeById(
-      dto.employeeId,
-    );
-    if (!employee) throw new NotFoundException('Employee not found');
-
-    const baseSalaryCents = moneyToCents(employee.baseSalary || '0');
-    const bonuses = await this.employeesRepository.findBonusesForPeriod(
-      dto.employeeId,
-      dto.periodMonth,
-      dto.periodYear,
-    );
-    const bonusCents = bonuses.reduce(
-      (sum, bonus) => sum + moneyToCents(bonus.amount),
-      0n,
-    );
-    const grossCents = baseSalaryCents + bonusCents;
-    const manualDeduction = dto.manualDeduction ?? 0;
-    if (
-      !Number.isFinite(manualDeduction) ||
-      manualDeduction < 0 ||
-      Math.abs(manualDeduction * 100 - Math.round(manualDeduction * 100)) >
-        0.000001
-    )
-      throw new BadRequestException(
-        'Deduction must be a non-negative amount with at most two decimal places',
-      );
-    const deductionCents = moneyToCents(manualDeduction.toFixed(2));
-    if (deductionCents > grossCents)
-      throw new BadRequestException(
-        'Deduction cannot exceed salary plus bonuses',
-      );
-    const advances = dto.recoverAdvances
-      ? await this.employeesRepository.findRecoverableAdvances(dto.employeeId)
-      : [];
-    let remaining = grossCents - deductionCents;
-    let recoveredCents = 0n;
-    const advancesToSave: EmployeeAdvance[] = [];
-    const recoveryAllocations: { advanceId: string; amount: string }[] = [];
-    for (const advance of advances) {
-      if (remaining <= 0n) break;
-      const recovered = moneyToCents(advance.amountRecovered || '0');
-      const outstanding = moneyToCents(advance.amount) - recovered;
-      if (outstanding <= 0n) continue;
-      const toRecover = remaining < outstanding ? remaining : outstanding;
-      advance.amountRecovered = centsToMoney(recovered + toRecover);
-      recoveryAllocations.push({
-        advanceId: advance.id,
-        amount: centsToMoney(toRecover),
+    const {
+      savedRun,
+      employee,
+      baseSalary,
+      totalBonuses,
+      manualDeduction,
+      totalAdvancesDeducted,
+      netPayable,
+    } = await this.dataSource.transaction(async (manager) => {
+      const employee = await manager.findOne(Employee, {
+        where: { id: dto.employeeId },
+        lock: { mode: 'pessimistic_write' },
       });
-      recoveredCents += toRecover;
-      remaining -= toRecover;
-      advance.recoveryStatus =
-        toRecover === outstanding ? 'fully_recovered' : 'partially_recovered';
-      advancesToSave.push(advance);
-    }
-    const baseSalary = Number(centsToMoney(baseSalaryCents));
-    const totalBonuses = Number(centsToMoney(bonusCents));
-    const totalAdvancesDeducted = Number(centsToMoney(recoveredCents));
-    const netPayable = Number(centsToMoney(remaining));
+      if (!employee || !employee.isActive)
+        throw new NotFoundException('Active employee not found');
+      const existing = await this.employeesRepository.findSalaryRun(
+        dto.employeeId,
+        dto.periodMonth,
+        dto.periodYear,
+      );
+      if (existing) {
+        throw new ConflictException(
+          `Salary run already exists for period ${dto.periodMonth}/${dto.periodYear}`,
+        );
+      }
 
-    const savedRun = await this.dataSource.transaction(async (manager) => {
+      const baseSalaryCents = moneyToCents(employee.baseSalary || '0');
+      const bonuses = await this.employeesRepository.findBonusesForPeriod(
+        dto.employeeId,
+        dto.periodMonth,
+        dto.periodYear,
+      );
+      const bonusCents = bonuses.reduce(
+        (sum, bonus) => sum + moneyToCents(bonus.amount),
+        0n,
+      );
+      const grossCents = baseSalaryCents + bonusCents;
+      const manualDeduction = dto.manualDeduction ?? 0;
+      if (
+        !Number.isFinite(manualDeduction) ||
+        manualDeduction < 0 ||
+        Math.abs(manualDeduction * 100 - Math.round(manualDeduction * 100)) >
+          0.000001
+      )
+        throw new BadRequestException(
+          'Deduction must be a non-negative amount with at most two decimal places',
+        );
+      const deductionCents = moneyToCents(manualDeduction.toFixed(2));
+      if (deductionCents > grossCents)
+        throw new BadRequestException(
+          'Deduction cannot exceed salary plus bonuses',
+        );
+      const advances = dto.recoverAdvances
+        ? await this.employeesRepository.findRecoverableAdvances(dto.employeeId)
+        : [];
+      let remaining = grossCents - deductionCents;
+      let recoveredCents = 0n;
+      const advancesToSave: EmployeeAdvance[] = [];
+      const recoveryAllocations: { advanceId: string; amount: string }[] = [];
+      for (const advance of advances) {
+        if (remaining <= 0n) break;
+        const recovered = moneyToCents(advance.amountRecovered || '0');
+        const outstanding = moneyToCents(advance.amount) - recovered;
+        if (outstanding <= 0n) continue;
+        const toRecover = remaining < outstanding ? remaining : outstanding;
+        advance.amountRecovered = centsToMoney(recovered + toRecover);
+        recoveryAllocations.push({
+          advanceId: advance.id,
+          amount: centsToMoney(toRecover),
+        });
+        recoveredCents += toRecover;
+        remaining -= toRecover;
+        advance.recoveryStatus =
+          toRecover === outstanding ? 'fully_recovered' : 'partially_recovered';
+        advancesToSave.push(advance);
+      }
+      const baseSalary = Number(centsToMoney(baseSalaryCents));
+      const totalBonuses = Number(centsToMoney(bonusCents));
+      const totalAdvancesDeducted = Number(centsToMoney(recoveredCents));
+
+      const netPayable = Number(centsToMoney(remaining));
       for (const advance of advancesToSave) {
         await manager.save(EmployeeAdvance, advance);
       }
@@ -657,6 +904,7 @@ export class EmployeesService {
         totalAdvancesDeducted: totalAdvancesDeducted.toFixed(2),
         manualDeduction: manualDeduction.toFixed(2),
         deductionReason: dto.deductionReason?.trim() || undefined,
+        partyOffsetAmount: '0.00',
         netPayable: netPayable.toFixed(2),
         amountPaid: '0.00',
         paymentStatus: netPayable === 0 ? 'paid' : 'pending',
@@ -668,7 +916,8 @@ export class EmployeesService {
       const accrualDate = new Date(
         Date.UTC(dto.periodYear, dto.periodMonth - 1, 1),
       );
-      await this.ledgerService.post(
+      await this.postEmployeeEntries(
+        employee,
         [
           {
             departmentId: employee.departmentId,
@@ -698,15 +947,15 @@ export class EmployeesService {
                 },
               ]
             : []),
-          ...(netPayable > 0
+          ...(remaining > 0n
             ? [
                 {
                   departmentId: employee.departmentId,
                   accountCode: 'employee_salary_payable',
                   entryType: 'credit' as const,
-                  amount: netPayable.toFixed(2),
+                  amount: centsToMoney(remaining),
                   entryDate: accrualDate,
-                  sourceType: 'salary' as const,
+                  sourceType: 'salary',
                   sourceId: saved.id,
                   createdBy,
                 },
@@ -715,7 +964,15 @@ export class EmployeesService {
         ],
         manager,
       );
-      return saved;
+      return {
+        savedRun: saved,
+        employee,
+        baseSalary,
+        totalBonuses,
+        manualDeduction,
+        totalAdvancesDeducted,
+        netPayable,
+      };
     });
     if (
       this.invoicesService &&
@@ -762,6 +1019,13 @@ export class EmployeesService {
               rate: -totalAdvancesDeducted,
               amount: -totalAdvancesDeducted,
             },
+            {
+              description: 'Salary applied to employee receivable',
+              qty: 1,
+              unit: 'total',
+              rate: -Number(savedRun.partyOffsetAmount),
+              amount: -Number(savedRun.partyOffsetAmount),
+            },
           ],
           subtotal: netPayable,
           totalAmount: netPayable,
@@ -785,6 +1049,242 @@ export class EmployeesService {
     return savedRun;
   }
 
+  async updatePayroll(
+    employeeId: string,
+    runId: string,
+    dto: UpdatePayrollDto,
+    actorId: string,
+  ) {
+    return this.dataSource.transaction(async (manager) => {
+      const employee = await manager.findOne(Employee, {
+        where: { id: employeeId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!employee) throw new NotFoundException('Employee not found');
+      const run = await manager.findOne(SalaryRun, {
+        where: { id: runId, employeeId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!run)
+        throw new NotFoundException('Payroll not found or already cancelled');
+      const month =
+        dto.periodMonth === undefined ? run.periodMonth : dto.periodMonth;
+      const year =
+        dto.periodYear === undefined ? run.periodYear : dto.periodYear;
+      if (
+        !Number.isInteger(month) ||
+        month < 1 ||
+        month > 12 ||
+        !Number.isInteger(year) ||
+        year < 2000 ||
+        year > 9999
+      )
+        throw new BadRequestException('Select a valid payroll month and year');
+      const periodChanged =
+        month !== run.periodMonth || year !== run.periodYear;
+      if (periodChanged) {
+        const existing = await manager.findOne(SalaryRun, {
+          where: { employeeId, periodMonth: month, periodYear: year },
+        });
+        if (existing && existing.id !== run.id)
+          throw new ConflictException(
+            'Payroll already exists for the selected month',
+          );
+        const periodBonuses = await manager.find(EmployeeBonus, {
+          where: { employeeId },
+        });
+        if (
+          periodBonuses.some((bonus) => {
+            const date = new Date(bonus.bonusDate);
+            return (
+              (date.getUTCFullYear() === run.periodYear &&
+                date.getUTCMonth() + 1 === run.periodMonth) ||
+              (date.getUTCFullYear() === year &&
+                date.getUTCMonth() + 1 === month)
+            );
+          })
+        )
+          throw new BadRequestException(
+            'Reconcile bonuses for the original and selected months before changing the payroll period',
+          );
+      }
+      const toMoney = (value: number | undefined, previous: string) => {
+        if (value === undefined) return moneyToCents(previous);
+        if (
+          !Number.isFinite(value) ||
+          value < 0 ||
+          Math.abs(value * 100 - Math.round(value * 100)) > 0.000001
+        )
+          throw new BadRequestException(
+            'Amounts must be non-negative with at most two decimal places',
+          );
+        return moneyToCents(value.toFixed(2));
+      };
+      if (
+        dto.deductionReason !== undefined &&
+        typeof dto.deductionReason !== 'string'
+      )
+        throw new BadRequestException('Deduction reason must be text');
+      const base = toMoney(dto.baseSalary, run.baseSalary);
+      const deduction = toMoney(
+        dto.manualDeduction,
+        run.manualDeduction ?? '0',
+      );
+      const bonuses = await this.employeesRepository.findBonusesForPeriod(
+        employeeId,
+        run.periodMonth,
+        run.periodYear,
+      );
+      const bonus = bonuses.reduce(
+        (sum, item) => sum + moneyToCents(item.amount),
+        0n,
+      );
+      const net =
+        base +
+        bonus -
+        deduction -
+        moneyToCents(run.totalAdvancesDeducted ?? '0') -
+        moneyToCents(run.partyOffsetAmount ?? '0');
+      if (deduction > base + bonus || net < moneyToCents(run.amountPaid ?? '0'))
+        throw new BadRequestException(
+          'Updated salary cannot be less than deductions, recovered advances, applied offsets or salary already withdrawn',
+        );
+      const [accrual] = await manager.query(
+        "SELECT COALESCE(SUM(CASE WHEN le.entry_type='credit' THEN le.amount ELSE -le.amount END),0)::text AS amount FROM ledger_entries le JOIN chart_of_accounts a ON a.id=le.account_id WHERE le.source_type='salary' AND le.source_id=$1 AND a.code='employee_salary_payable'",
+        [run.id],
+      );
+      if (periodChanged) {
+        const balances: {
+          accountCode: string;
+          departmentId: string;
+          partyId: string | null;
+          entryDate: string;
+          amount: string;
+        }[] = await manager.query(
+          `SELECT a.code AS "accountCode", le.department_id AS "departmentId", le.party_id AS "partyId", le.entry_date AS "entryDate", SUM(CASE WHEN le.entry_type='debit' THEN le.amount ELSE -le.amount END)::text AS amount
+           FROM ledger_entries le JOIN chart_of_accounts a ON a.id=le.account_id
+           WHERE le.source_type='salary' AND le.source_id=$1 AND le.cash_account_id IS NULL AND le.bank_account_id IS NULL
+           GROUP BY a.code, le.department_id, le.party_id, le.entry_date
+           HAVING SUM(CASE WHEN le.entry_type='debit' THEN le.amount ELSE -le.amount END) <> 0`,
+          [run.id],
+        );
+        const targetDate = new Date(Date.UTC(year, month - 1, 1));
+        const entries: PostEntryDto[] = [];
+        for (const balance of balances) {
+          if (new Date(balance.entryDate).getTime() === targetDate.getTime())
+            continue;
+          const amount = moneyToCents(balance.amount);
+          const common = {
+            accountCode: balance.accountCode,
+            departmentId: balance.departmentId,
+            partyId: balance.partyId ?? undefined,
+            amount: centsToMoney(amount > 0n ? amount : -amount),
+            sourceType: 'salary' as const,
+            sourceId: run.id,
+            description: `Payroll period corrected to ${month}/${year}`,
+            createdBy: actorId,
+          };
+          entries.push(
+            {
+              ...common,
+              entryDate: new Date(balance.entryDate),
+              entryType: amount > 0n ? 'credit' : 'debit',
+            },
+            {
+              ...common,
+              entryDate: targetDate,
+              entryType: amount > 0n ? 'debit' : 'credit',
+            },
+          );
+        }
+        if (entries.length) await this.ledgerService.post(entries, manager);
+      }
+      const delta = net - moneyToCents(accrual.amount);
+      if (delta !== 0n) {
+        if (!employee.departmentId)
+          throw new BadRequestException('Employee department is required');
+        const common = {
+          departmentId: employee.departmentId,
+          amount: centsToMoney(delta > 0n ? delta : -delta),
+          entryDate: new Date(Date.UTC(year, month - 1, 1)),
+          sourceType: 'salary',
+          sourceId: run.id,
+          description: 'Payroll correction for ' + month + '/' + year,
+          createdBy: actorId,
+        };
+        await this.postEmployeeEntries(
+          employee,
+          [
+            {
+              ...common,
+              accountCode: 'payroll_expense',
+              entryType: delta > 0n ? 'debit' : 'credit',
+            },
+            {
+              ...common,
+              accountCode: 'employee_salary_payable',
+              entryType: delta > 0n ? 'credit' : 'debit',
+            },
+          ],
+          manager,
+        );
+      }
+      run.periodMonth = month;
+      run.periodYear = year;
+      run.baseSalary = centsToMoney(base);
+      run.totalBonuses = centsToMoney(bonus);
+      run.manualDeduction = centsToMoney(deduction);
+      run.netPayable = centsToMoney(net);
+      if (dto.deductionReason !== undefined)
+        run.deductionReason = dto.deductionReason.trim();
+      const paid = moneyToCents(run.amountPaid ?? '0');
+      run.paymentStatus =
+        paid === net ? 'paid' : paid > 0n ? 'partially_paid' : 'pending';
+      if (paid < net) {
+        run.paidDate = null;
+        run.paymentMethod = null;
+      }
+      run.updatedBy = actorId;
+      const saved = await manager.save(SalaryRun, run);
+      const line = (description: string, amount: string) => ({
+        description,
+        qty: 1,
+        unit: 'total',
+        rate: Number(amount),
+        amount: Number(amount),
+      });
+      await manager.update(
+        Invoice,
+        { sourceType: 'salary', sourceId: run.id, invoiceType: 'salary' },
+        {
+          lineItems: [
+            line('Base Salary', run.baseSalary),
+            line('Bonuses', run.totalBonuses),
+            line('Leave charges / fine', centsToMoney(-deduction)),
+            line(
+              'Advance Deductions',
+              centsToMoney(-moneyToCents(run.totalAdvancesDeducted ?? '0')),
+            ),
+            line(
+              'Salary applied to employee receivable',
+              centsToMoney(-moneyToCents(run.partyOffsetAmount ?? '0')),
+            ),
+          ],
+          subtotal: run.netPayable,
+          totalAmount: run.netPayable,
+          taxAmount: '0.00',
+          notes: `Payroll ${month}/${year}`,
+          updatedBy: actorId,
+        },
+      );
+      return {
+        success: true,
+        message: 'Payroll updated successfully',
+        data: saved,
+      };
+    });
+  }
+
   async cancelPayroll(employeeId: string, runId: string, updatedBy: string) {
     return this.dataSource.transaction(async (manager) => {
       const employee = await manager.findOne(Employee, {
@@ -798,6 +1298,12 @@ export class EmployeesService {
       });
       if (!run)
         throw new NotFoundException('Payroll not found or already cancelled');
+      if (employee.partyId) {
+        await manager.getRepository(Party).findOne({
+          where: { id: employee.partyId },
+          lock: { mode: 'pessimistic_write' },
+        });
+      }
       if (moneyToCents(run.totalAdvancesDeducted) > 0n) {
         const payrollEntries = await this.ledgerService.findBySource(
           'salary',
@@ -888,7 +1394,8 @@ export class EmployeesService {
           moneyToCents(withdrawal.amount) - moneyToCents(allocation.amount);
         if (remaining < 0n)
           throw new BadRequestException('Invalid salary withdrawal allocation');
-        await this.ledgerService.post(
+        await this.postEmployeeEntries(
+          employee,
           [
             {
               departmentId: payment.departmentId,
@@ -1005,6 +1512,12 @@ export class EmployeesService {
         appReference: entry?.app_reference,
       };
     });
+    const availableSalary = await this.availableEmployeeSalary(
+      employee,
+      savedRuns,
+      runs,
+    );
+    const accountRuns = salaryAvailability(runs, availableSalary);
     const totalAccrued = runs.reduce(
       (sum, run) => sum + moneyToCents(run.netPayable),
       0n,
@@ -1018,10 +1531,28 @@ export class EmployeesService {
       message: 'Employee salary account retrieved successfully',
       data: {
         employeeId,
-        totalAccrued: centsToMoney(totalAccrued),
+        totalAccrued: centsToMoney(
+          totalAccrued +
+            runs.reduce(
+              (sum, run) => sum + moneyToCents(run.partyOffsetAmount ?? '0'),
+              0n,
+            ),
+        ),
         totalWithdrawn: centsToMoney(totalWithdrawn),
-        availableBalance: centsToMoney(totalAccrued - totalWithdrawn),
-        runs,
+        totalOffset: centsToMoney(
+          runs.reduce(
+            (sum, run) => sum + moneyToCents(run.partyOffsetAmount ?? '0'),
+            0n,
+          ) +
+            totalAccrued -
+            totalWithdrawn -
+            availableSalary,
+        ),
+        availableBalance: centsToMoney(availableSalary),
+        committedToPayments: centsToMoney(
+          totalAccrued - totalWithdrawn - availableSalary,
+        ),
+        runs: accountRuns,
         withdrawals: withdrawalHistory,
       },
     };
@@ -1132,12 +1663,16 @@ export class EmployeesService {
       if (!employee) throw new NotFoundException('Employee not found');
       if (!employee.departmentId)
         throw new BadRequestException('Employee department is required');
+      if (employee.partyId)
+        await manager.getRepository(Party).findOne({
+          where: { id: employee.partyId },
+          lock: { mode: 'pessimistic_write' },
+        });
       const query = manager
         .getRepository(SalaryRun)
         .createQueryBuilder('run')
         .setLock('pessimistic_write')
         .where('run.employee_id = :employeeId', { employeeId });
-      if (targetRunId) query.andWhere('run.id = :targetRunId', { targetRunId });
       const savedRuns = await query
         .orderBy('run.period_year', 'ASC')
         .addOrderBy('run.period_month', 'ASC')
@@ -1149,12 +1684,25 @@ export class EmployeesService {
       const balances = new Map(
         projectedRuns.map((run) => [run.id, moneyToCents(run.netPayable)]),
       );
+      const unifiedAvailable = await this.availableEmployeeSalary(
+        employee,
+        savedRuns,
+        projectedRuns,
+        manager,
+      );
+      const availableByRun = new Map(
+        salaryAvailability(projectedRuns, unifiedAvailable).map((run) => [
+          run.id,
+          moneyToCents(run.availableToWithdraw),
+        ]),
+      );
       const runs = savedRuns.filter(
-        (run) => balances.get(run.id)! > moneyToCents(run.amountPaid ?? '0'),
+        (run) =>
+          availableByRun.get(run.id)! > 0n &&
+          (!targetRunId || run.id === targetRunId),
       );
       const availableCents = runs.reduce(
-        (sum, run) =>
-          sum + balances.get(run.id)! - moneyToCents(run.amountPaid ?? '0'),
+        (sum, run) => sum + availableByRun.get(run.id)!,
         0n,
       );
       const available = Number(centsToMoney(availableCents));
@@ -1194,8 +1742,7 @@ export class EmployeesService {
       const allocations: SalaryWithdrawalAllocation[] = [];
       for (const run of runs) {
         if (remaining === 0n) break;
-        const runRemaining =
-          balances.get(run.id)! - moneyToCents(run.amountPaid ?? '0');
+        const runRemaining = availableByRun.get(run.id)!;
         const allocated = remaining < runRemaining ? remaining : runRemaining;
         const paid = moneyToCents(run.amountPaid ?? '0') + allocated;
         // Accrue a late bonus only when a user actually withdraws it. Updating
@@ -1208,7 +1755,8 @@ export class EmployeesService {
           const accrued = moneyToCents(accrual?.amount ?? run.netPayable);
           const missing = balances.get(run.id)! - accrued;
           if (missing > 0n)
-            await this.ledgerService.post(
+            await this.postEmployeeEntries(
+              employee,
               [
                 {
                   departmentId: employee.departmentId,
@@ -1256,7 +1804,8 @@ export class EmployeesService {
       }
       await manager.save(SalaryRun, runs);
       await manager.save(SalaryWithdrawalAllocation, allocations);
-      await this.ledgerService.post(
+      await this.postEmployeeEntries(
+        employee,
         [
           {
             departmentId: employee.departmentId,
@@ -1317,10 +1866,22 @@ export class EmployeesService {
       run.periodMonth,
       run.periodYear,
     );
+    const projected = salaryBalancesWithBonuses([run], bonuses)[0];
+    const accountRun = run.employee?.partyId
+      ? (await this.getSalaryAccount(run.employeeId)).data.runs.find(
+          (item) => item.id === run.id,
+        )
+      : undefined;
     return {
       success: true,
       message: 'Salary run retrieved successfully',
-      data: { ...salaryBalancesWithBonuses([run], bonuses)[0], bonuses },
+      data: {
+        ...projected,
+        availableToWithdraw: accountRun?.availableToWithdraw,
+        balanceApplied: accountRun?.balanceApplied,
+        creditedAmount: accountRun?.creditedAmount,
+        bonuses,
+      },
     };
   }
 

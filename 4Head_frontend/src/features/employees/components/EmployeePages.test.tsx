@@ -1,3 +1,6 @@
+vi.mock("./EmployeePayments", () => ({
+  EmployeePayments: () => <div>Pay / Receive</div>,
+}));
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -116,6 +119,7 @@ vi.mock("../employeesApi", () => ({
     isLoading: false,
   }),
   useMarkSalaryRunPaidMutation: () => [pay, { isLoading: false }],
+  useUpdatePayrollMutation: () => [vi.fn(()=>({unwrap:()=>Promise.resolve({})})),{isLoading:false}],
   useCancelPayrollMutation: () => [
     vi.fn(() => ({ unwrap: () => Promise.resolve({}) })),
     { isLoading: false },

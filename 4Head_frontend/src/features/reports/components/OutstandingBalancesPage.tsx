@@ -1,3 +1,4 @@
+import { PrintReportButton } from '@/components/common/PrintReportButton';
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { DataTable, type DataTableColumn } from "@/components/common/DataTable";
@@ -43,7 +44,7 @@ export function OutstandingBalancesPage() {
   if (q.isLoading) return <PageSkeleton rows={5} />;
   return (
     <PageContainer>
-      <PageHeader title="Outstanding Balances" />
+      <PageHeader title="Outstanding Balances" actions={<PrintReportButton disabled={q.isFetching || q.isError} />} />
       <DepartmentFilter
         value={department}
         onChange={setDepartment}

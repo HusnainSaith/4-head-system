@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
-import { createRoot } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
+import { printDocument, reportDocument } from "@/lib/print-document";
 import { toast } from "sonner";
 import { getApiErrorMessage } from "@/lib/api-error";
 import { useLazyGetInvoiceQuery } from "../invoicesApi";
@@ -10,33 +11,23 @@ export function usePrintInvoice() {
   const [isPrinting, setIsPrinting] = useState(false);
   const printInvoice = useCallback(
     async (id: string, preparedWindow?: Window | null) => {
-      const printWindow =
-        preparedWindow ?? window.open("", "_blank", "width=900,height=1100");
-      if (!printWindow) {
-        toast.error("Allow pop-ups to print invoices");
-        return;
-      }
-      printWindow.opener = null;
+      preparedWindow?.close();
       setIsPrinting(true);
       try {
         const response = await fetchInvoice(id).unwrap();
-        printWindow.document.title = response.data.invoiceNumber;
-        createRoot(printWindow.document.body).render(
+        const markup = renderToStaticMarkup(
           <InvoicePrintView
             invoice={response.data}
             companyName="4Head Poultry"
             companyAddress=""
             companyPhone=""
           />,
+        ).replace(/<style[\s\S]*?<\/style>/g, "");
+        await printDocument(
+          reportDocument(response.data.invoiceNumber, markup),
         );
-        printWindow.setTimeout(() => {
-          printWindow.focus();
-          printWindow.print();
-          printWindow.close();
-        }, 250);
         toast.success("Invoice ready to print");
       } catch (error) {
-        printWindow.close();
         toast.error(getApiErrorMessage(error));
       } finally {
         setIsPrinting(false);

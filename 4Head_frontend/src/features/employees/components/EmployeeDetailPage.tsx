@@ -49,6 +49,7 @@ import {
 } from "../employeesApi";
 import type { EmployeeAdvance, EmployeeBonus } from "../types";
 import { SalaryAccountCard } from "./SalaryAccountCard";
+import { EmployeePayments } from "./EmployeePayments";
 
 const money = new Intl.NumberFormat("en-PK", {
   style: "currency",
@@ -275,6 +276,9 @@ export function EmployeeDetailPage({
         title={employee.data?.data.fullName ?? "Employee"}
         description={`${employee.data?.data.designation} · ${employee.data?.data.department?.name ?? ""}`}
       />
+      {mode === "all" ? (
+        <EmployeePayments key={id} employee={employee.data!.data} />
+      ) : null}
       {mode === "all" && (role === Role.OWNER || role === Role.ACCOUNTANT) ? (
         <SalaryAccountCard employeeId={id} />
       ) : null}

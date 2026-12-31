@@ -1,5 +1,49 @@
 # 4Head desktop release
 
+Version 1.0.33 adds owner/admin Update and Delete actions to Investor Accounts statements.
+Updates and deletions reverse accounting effects atomically and preserve audit history.
+This installation changes application files only, with no database migrations, seeds,
+or historical transaction changes. Mutation tests run against local isolated fixtures.
+
+Version 1.0.31 packages the latest employee account, payroll, advance and account-reuse code. This desktop upgrade preserves every pre-existing record and field value. Its only approved database changes are two compatibility columns: employees.party_id (NULL) and salary_runs.party_offset_amount (default 0). It does not run history-linking, account-consolidation or seed routines. Existing records are not recalculated or merged during installation.
+
+`node scripts/backup-installed-database.cjs` makes an offline full-cluster backup after the app is closed, verifies every copied file, opens a separate restored copy and captures all public table fingerprints. `verify-upgrade-copy.cjs` tests the latest backend against that copy. `verify-installed-upgrade.cjs` checks installed code and every original record against the backup. `test-installed-upgrade-ui.cjs` performs read-only navigation in an isolated verification window, stubbing authentication refresh so it cannot rotate stored tokens.
+
+Version 1.0.30 uses a browser-style print screen: settings in a left sidebar,
+a fitted paper preview on the right, sheet counts, collapsible advanced
+settings, and fixed Print/Cancel buttons. Printer selection, copies, ranges,
+orientation and duplex all share the same flow across statements, invoices,
+day books and report pages. Ctrl+P invokes the current page's print action.
+No database records or calculations are modified by this application update.
+
+Version 1.0.29 adds a dedicated print preview for party statements, cash/bank
+statements and day books. It supports printer selection, copies, ranges,
+one-sided or long/short-edge duplex, paper, orientation, scale, pages per sheet,
+collation, color, native printer preferences and PDF export. Successful jobs
+are reported as queued; cancellations and errors are shown separately.
+Statement documents are generated separately from screen controls. Day books
+have a compact view plus detailed columns and grouped landscape print columns.
+No database migration, seed or record recalculation is part of the update.
+
+`node --test scripts/test-print-options.cjs` checks option validation. Run
+`scripts/build-print-fixtures.cjs` and `scripts/test-print-preview.cjs` using
+Electron to verify the actual preload/IPC/PDF pipeline in an isolated profile;
+the test stubs physical printer jobs and never opens a business database.
+
+Version 1.0.28 fixes Brokerage stock amendments after purchases have been
+partly consumed: edits apply the net quantity difference atomically, and
+date-only edits retain financing and settlement fields. Brokerage department
+and consolidated COGS use active dated purchase amounts rather than historical
+ledger totals. The sales grid no longer displays average-stock commission;
+the Brokerage report explains its dated purchase-cost basis and identifies
+purchase/sale weight differences. Existing dates and transactions are retained.
+
+`scripts/test-brokerage-amendments.cjs` exercises edits only in a disposable
+copy of the stopped desktop database. `verify-desktop-update-records.cjs`
+compares every public table and column before and after installation.
+`FOURHEAD_TEST_FRESH_SESSION=true` opens an isolated browser session for
+verification without renewing the user's saved login tokens.
+
 Version 1.0.21 uses one party-balance convention in every department:
 positive is payable to the party; negative is receivable from the party.
 Purchases add to the signed balance, sales subtract, receipts add, and

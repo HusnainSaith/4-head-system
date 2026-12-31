@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   Patch,
@@ -90,6 +91,17 @@ export class InvestorManagementController {
   }
   @Get(':id/profit-history') history(@Param('id') id: string) {
     return this.service.profitHistory(id);
+  }
+  @Patch(':id/transactions/:transactionId')
+  @Roles(RoleEnum.OWNER)
+  updateTransaction(@Param('id') id: string, @Param('transactionId') transactionId: string,
+    @Body() dto: RecordInvestorAccountTransactionDto, @Req() req: any) {
+    return this.service.updateAccountTransaction(id, transactionId, dto, req.user.id);
+  }
+  @Delete(':id/transactions/:transactionId')
+  @Roles(RoleEnum.OWNER)
+  deleteTransaction(@Param('id') id: string, @Param('transactionId') transactionId: string, @Req() req: any) {
+    return this.service.deleteAccountTransaction(id, transactionId, req.user.id);
   }
   @Get(':id/dashboard') dashboard(@Param('id') id: string) {
     return this.service.investorDashboard(id);

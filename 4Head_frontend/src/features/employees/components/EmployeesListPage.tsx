@@ -434,6 +434,10 @@ function EmployeeDialog({
                 ))}
               </SelectContent>
             </Select>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Registration reuses this employee user's existing account and
+              transaction history.
+            </p>
             {!values.departmentId && !fixedDepartmentId ? (
               <p className="mt-1 text-xs text-muted-foreground">
                 Select a department first to load its employee users.

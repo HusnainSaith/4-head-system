@@ -6,6 +6,7 @@ import {
   JoinColumn,
   ManyToMany,
   JoinTable,
+  Index,
 } from 'typeorm';
 import { AuditBaseEntity } from '../../../common/entities/audit-base.entity';
 import { Department } from '../../departments/entities/department.entity';
@@ -13,6 +14,11 @@ import { PartyTypeEnum } from '../../../common/types/party-type.enum';
 import { User } from '../../users/entities/user.entity';
 
 @Entity('parties')
+@Index('parties_employee_user_unique', ['userId'], {
+  unique: true,
+  where:
+    "user_id IS NOT NULL AND party_type = 'employee' AND deleted_at IS NULL",
+})
 export class Party extends AuditBaseEntity {
   @PrimaryGeneratedColumn('uuid')
   id: string;

@@ -1,7 +1,55 @@
-import { dayBookPrintHtml } from './day-book-print';
-import type { DayBookReport } from './day-book-types';
-it('prints every report row and includes range balances while escaping party names and notes',()=>{
- const transactions=Array.from({length:125},(_,i)=>({id:String(i),kind:'sale',date:'2026-10-12',departmentId:'d',departmentName:'Brokerage',departmentType:'BROKERAGE',partyId:'p',partyName:'Party '+i,quantityKg:'1',ratePerKg:'1',totalAmount:'1',settled:'0',outstanding:'1',notes:i===124?'<script>bad()</script> & note':''}));
- const report={from:'2026-10-12',to:'2026-10-12',departmentId:null,transactions,parties:[{partyId:'p',partyName:'<Supplier>',departmentId:'d',departmentName:'Brokerage',sales:'125',purchases:'0',openingBalance:'100',periodDebit:'125',periodCredit:'0',closingBalance:'-25',currentBalance:'-25'}],summary:{sales:'125',purchases:'0',closingPayable:'0',closingReceivable:'25'},transactionCount:125,partyCount:1} as DayBookReport;
- const html=dayBookPrintHtml(report);expect(html).toContain('Party 124');expect(html).toContain('2026-10-12 through 2026-10-12');expect(html).toContain('Range closing');expect(html).toContain('Overall recorded');expect(html).toContain('&lt;script&gt;bad()&lt;/script&gt; &amp; note');expect(html).not.toContain('<script>bad()');expect(html).toContain('&lt;Supplier&gt;');
+import { dayBookPrintHtml } from "./day-book-print";
+import type { DayBookReport } from "./day-book-types";
+const party = (i: number) => ({
+  partyId: String(i),
+  partyName: "Party " + i,
+  departmentId: "all",
+  departmentName: "",
+  sales: "100",
+  purchases: "50",
+  saleWeightKg: "1.234",
+  purchaseWeightKg: "2.345",
+  paymentsReceived: "30",
+  paymentsPaid: "10",
+  periodDebit: "110",
+  periodCredit: "80",
+  periodNet: "-30",
+  periodPayable: "0",
+  periodReceivable: "30",
+  overallPayable: "0",
+  overallReceivable: "200",
+  openingBalance: "-170",
+  closingBalance: "-200",
+  currentBalance: "-200",
+});
+
+it("prints every party summary once with weights and period balances, without transaction detail", () => {
+  const report: DayBookReport = {
+    from: "2026-09-01",
+    to: "2026-09-30",
+    departmentId: null,
+    parties: Array.from({ length: 125 }, (_, i) => party(i)),
+    summary: { sales: "12500", periodReceivable: "3750" },
+    partyCount: 125,
+    transactionCount: 250,
+  };
+  report.parties[124].partyName = "<Supplier>";
+  const html = dayBookPrintHtml(report);
+  expect(html).toContain("Party 123");
+  expect(html).toContain("&lt;Supplier&gt;");
+  expect(html).not.toContain("<Supplier>");
+  const document = new DOMParser().parseFromString(html, "text/html");
+  expect(Array.from(document.querySelectorAll("thead th"), (cell) => cell.textContent))
+    .toEqual(["Party", "Sales", "Purchases", "Received", "Paid", "Period balance", "Overall balance"]);
+  const rows = Array.from(document.querySelectorAll("tbody tr"));
+  expect(rows).toHaveLength(125);
+  expect(rows.every((row) => row.children.length === 7)).toBe(true);
+  expect(rows[0].children[1].textContent).toContain("1.234 kg");
+  expect(rows[0].children[3].textContent).toBe("30.00");
+  expect(rows[0].children[4].textContent).toBe("10.00");
+  expect(html).not.toContain("Period debit");
+  expect(html).not.toContain("All period party activity");
+  expect(html).not.toContain("Rate/kg");
+  expect(html).not.toContain("Running balance");
+  expect(html).toContain("excluding opening-balance entries");
 });

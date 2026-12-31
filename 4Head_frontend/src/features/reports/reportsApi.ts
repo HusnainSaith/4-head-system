@@ -24,8 +24,8 @@ export const reportsApi = apiSlice.injectEndpoints({
       ApiResponse<{ changed: boolean; message: string }>,
       {
         departmentId: string;
-        startDate?: string;
-        endDate?: string;
+        startDate: string;
+        endDate: string;
         expectedNetProfit: string;
       }
     >({

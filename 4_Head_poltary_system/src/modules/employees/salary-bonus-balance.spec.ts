@@ -1,4 +1,7 @@
-import { salaryBalancesWithBonuses } from './salary-bonus-balance';
+import {
+  salaryBalancesWithBonuses,
+  salaryAvailability,
+} from './salary-bonus-balance';
 import { SalaryRun } from './entities/salary-run.entity';
 import { EmployeeBonus } from './entities/employee-bonus.entity';
 
@@ -91,5 +94,24 @@ describe('salary bonus balance projection', () => {
       salaryBalancesWithBonuses([run({ totalBonuses: '1000.00' })], [])[0]
         .netPayable,
     ).toBe('34667.00');
+  });
+});
+
+describe('unified salary availability allocation', () => {
+  it('applies a 50000 advance to the oldest 65000 salary first', () => {
+    const runs = [
+      { id: 'old', netPayable: '30000.00', amountPaid: '0.00' },
+      { id: 'new', netPayable: '35000.00', amountPaid: '0.00' },
+    ] as SalaryRun[];
+    const result = salaryAvailability(runs, 1500000n);
+    expect(result.map((run) => run.availableToWithdraw)).toEqual([
+      '0.00',
+      '15000.00',
+    ]);
+    expect(result.map((run) => run.balanceApplied)).toEqual([
+      '30000.00',
+      '20000.00',
+    ]);
+    expect(runs[0].netPayable).toBe('30000.00');
   });
 });

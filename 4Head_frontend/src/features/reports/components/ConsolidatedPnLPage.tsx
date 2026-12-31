@@ -1,3 +1,4 @@
+import { PrintReportButton } from '@/components/common/PrintReportButton';
 import { useState } from "react";
 import { ErrorState } from "@/components/common/ErrorState";
 import { PageHeader } from "@/components/common/PageHeader";
@@ -20,7 +21,7 @@ export function ConsolidatedPnLPage() {
   if (q.isLoading) return <PageSkeleton rows={5} />;
   return (
     <PageContainer>
-      <PageHeader title="Consolidated Profit & Loss" />
+      <PageHeader title="Consolidated Profit & Loss" actions={<PrintReportButton disabled={q.isFetching || q.isError} />} />
       <DateRange from={from} to={to} onFrom={setFrom} onTo={setTo} />
       {q.isError || !q.data ? (
         <ErrorState

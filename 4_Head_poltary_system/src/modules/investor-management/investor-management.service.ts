@@ -196,6 +196,7 @@ export class InvestorManagementService {
     id: string,
     dto: RecordInvestorAccountTransactionDto,
     actorId: string,
+    transactionManager?: EntityManager,
   ) {
     if (dto.action === InvestorAccountAction.DEPOSIT) {
       this.requirePaymentMethod(dto);
@@ -204,6 +205,7 @@ export class InvestorManagementService {
         { ...dto, paymentMethod: dto.paymentMethod! },
         actorId,
         false,
+        transactionManager,
       );
     }
     if (dto.action === InvestorAccountAction.WITHDRAWAL) {
@@ -213,9 +215,10 @@ export class InvestorManagementService {
         { ...dto, paymentMethod: dto.paymentMethod! },
         actorId,
         true,
+        transactionManager,
       );
     }
-    return this.dataSource.transaction('SERIALIZABLE', async (manager) => {
+    return this.accountTransaction(transactionManager, async (manager) => {
       const investor = await manager.findOne(Investor, {
         where: { id },
         lock: { mode: 'pessimistic_write' },
@@ -358,7 +361,7 @@ export class InvestorManagementService {
             : [
                 {
                   departmentId: dto.departmentId,
-                  accountCode: 'retained_earnings',
+                  accountCode: 'operating_expense',
                   entryType: 'debit',
                   amount: tx.amount,
                   entryDate: new Date(dto.transactionDate),
@@ -390,8 +393,9 @@ export class InvestorManagementService {
     dto: RecordCapitalTransactionDto,
     actorId: string,
     withdrawal: boolean,
+    transactionManager?: EntityManager,
   ) {
-    return this.dataSource.transaction('SERIALIZABLE', async (manager) => {
+    return this.accountTransaction(transactionManager, async (manager) => {
       const investor = await manager.findOne(Investor, {
         where: { id },
         lock: { mode: 'pessimistic_write' },
@@ -505,6 +509,40 @@ export class InvestorManagementService {
         manager,
       );
       return tx;
+    });
+  }
+
+  private accountTransaction<T>(manager: EntityManager | undefined, work: (manager: EntityManager) => Promise<T>): Promise<T> {
+    return manager ? work(manager) : this.dataSource.transaction('SERIALIZABLE', work);
+  }
+
+  private async reverseAccountTransaction(investorId: string, transactionId: string, actorId: string, manager: EntityManager) {
+    const investor = await manager.findOne(Investor, {
+      where: { id: investorId }, lock: { mode: 'pessimistic_write' },
+    });
+    if (!investor) throw new NotFoundException('Investor not found');
+    const original = await manager.findOne(InvestorCapitalTransaction, {
+      where: { id: transactionId, investorId }, lock: { mode: 'pessimistic_write' },
+    });
+    if (!original) throw new NotFoundException('Active investor transaction not found');
+    await this.ledger.reverseSource('investor_capital', original.id, actorId, manager);
+    await manager.update(InvestorCapitalTransaction, original.id, { updatedBy: actorId });
+    await manager.softDelete(InvestorCapitalTransaction, original.id);
+    return original;
+  }
+
+  async updateAccountTransaction(investorId: string, transactionId: string, dto: RecordInvestorAccountTransactionDto, actorId: string) {
+    return this.dataSource.transaction('SERIALIZABLE', async (manager) => {
+      await this.reverseAccountTransaction(investorId, transactionId, actorId, manager);
+      // Any validation or posting failure rolls back both reversal and replacement.
+      return this.recordAccountTransaction(investorId, dto, actorId, manager);
+    });
+  }
+
+  async deleteAccountTransaction(investorId: string, transactionId: string, actorId: string) {
+    return this.dataSource.transaction('SERIALIZABLE', async (manager) => {
+      await this.reverseAccountTransaction(investorId, transactionId, actorId, manager);
+      return { id: transactionId, deleted: true };
     });
   }
 

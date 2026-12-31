@@ -1,3 +1,4 @@
+import { PrintReportButton } from '@/components/common/PrintReportButton';
 import { useState } from "react";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { PageHeader } from "@/components/common/PageHeader";
@@ -24,7 +25,7 @@ export function BrokerageReportPage() {
   );
   return (
     <PageContainer>
-      <PageHeader title="Brokerage Profit and Loss" />
+      <PageHeader title="Brokerage Profit and Loss" actions={<PrintReportButton />} />
       <DepartmentBalancesPanel departmentCode={DepartmentCode.BROKERAGE} />
       <div className="grid gap-4 sm:grid-cols-2">
         <div>
@@ -70,38 +71,68 @@ export function BrokerageReportPage() {
           onRetry={() => void query.refetch()}
         />
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <StatCard label="Purchase weight" value={`${query.data.data.purchaseQuantityKg} kg`} />
-          <StatCard label="Sale weight" value={`${query.data.data.saleQuantityKg} kg`} />
-          <StatCard label="Shrinkage" value={`${query.data.data.shrinkageKg} kg`} tone="danger" />
-          <StatCard
-            label="Revenue"
-            value={money.format(Number(query.data.data.revenue))}
-            tone="success"
-          />
-          <StatCard
-            label="COGS"
-            value={money.format(Number(query.data.data.cogs))}
-            tone="danger"
-          />
-          <StatCard
-            label="Operating expenses"
-            value={money.format(Number(query.data.data.operatingExpenses))}
-            tone="danger"
-          />
-          <StatCard
-            label="Payroll"
-            value={money.format(Number(query.data.data.payrollExpenses))}
-            tone="danger"
-          />
-          <StatCard
-            label="Net profit"
-            value={money.format(Number(query.data.data.netProfit))}
-            tone={
-              Number(query.data.data.netProfit) >= 0 ? "success" : "danger"
-            }
-          />
-        </div>
+        <>
+          <p className="text-sm text-muted-foreground">
+            Revenue totals active sales dated in this period. COGS totals active
+            purchases dated in this period. Net profit subtracts purchase
+            amounts, operating expenses and payroll from revenue. Stock average
+            cost and stored sales commissions are excluded.
+          </p>
+          {Number(query.data.data.purchaseQuantityKg) !==
+            Number(query.data.data.saleQuantityKg) && (
+            <p role="status" className="rounded-lg border p-4 text-sm">
+              Purchase and sale weights differ by{" "}
+              {Math.abs(
+                Number(query.data.data.purchaseQuantityKg) -
+                  Number(query.data.data.saleQuantityKg),
+              ).toFixed(3)}{" "}
+              kg in this period. Check transaction dates and stock carried from
+              other dates when reviewing this profit.
+            </p>
+          )}
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <StatCard
+              label="Purchase weight"
+              value={`${query.data.data.purchaseQuantityKg} kg`}
+            />
+            <StatCard
+              label="Sale weight"
+              value={`${query.data.data.saleQuantityKg} kg`}
+            />
+            <StatCard
+              label="Shrinkage"
+              value={`${query.data.data.shrinkageKg} kg`}
+              tone="danger"
+            />
+            <StatCard
+              label="Revenue"
+              value={money.format(Number(query.data.data.revenue))}
+              tone="success"
+            />
+            <StatCard
+              label="COGS"
+              value={money.format(Number(query.data.data.cogs))}
+              tone="danger"
+            />
+            <StatCard
+              label="Operating expenses"
+              value={money.format(Number(query.data.data.operatingExpenses))}
+              tone="danger"
+            />
+            <StatCard
+              label="Payroll"
+              value={money.format(Number(query.data.data.payrollExpenses))}
+              tone="danger"
+            />
+            <StatCard
+              label="Net profit"
+              value={money.format(Number(query.data.data.netProfit))}
+              tone={
+                Number(query.data.data.netProfit) >= 0 ? "success" : "danger"
+              }
+            />
+          </div>
+        </>
       )}
     </PageContainer>
   );

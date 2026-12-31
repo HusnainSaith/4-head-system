@@ -1,6 +1,16 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { SalaryAccountCard } from "./SalaryAccountCard";
-const { withdraw, update, remove, success, error } = vi.hoisted(() => ({
+const {
+  withdraw,
+  update,
+  remove,
+  success,
+  error,
+  accountState,
+  updatePayroll,
+} = vi.hoisted(() => ({
+  accountState: { available: "23000.00" },
+  updatePayroll: vi.fn(),
   withdraw: vi.fn(),
   update: vi.fn(),
   remove: vi.fn(),
@@ -12,6 +22,7 @@ vi.mock("@/features/accounts/components", () => ({
   PaymentAccountFields: () => null,
 }));
 vi.mock("../employeesApi", () => ({
+  useUpdatePayrollMutation: () => [updatePayroll, { isLoading: false }],
   useCancelPayrollMutation: () => [
     vi.fn(() => ({ unwrap: () => Promise.resolve({}) })),
     { isLoading: false },
@@ -19,7 +30,8 @@ vi.mock("../employeesApi", () => ({
   useGetSalaryAccountQuery: () => ({
     data: {
       data: {
-        availableBalance: "23000.00",
+        availableBalance: accountState.available,
+        totalOffset: "13000.00",
         totalAccrued: "35000.00",
         totalWithdrawn: "12000.00",
         runs: [
@@ -27,8 +39,11 @@ vi.mock("../employeesApi", () => ({
             id: "r",
             periodMonth: 9,
             periodYear: 2026,
+            baseSalary: "35000.00",
             netPayable: "35000.00",
+            partyOffsetAmount: "13000.00",
             amountPaid: "12000.00",
+            availableToWithdraw: accountState.available,
           },
         ],
         withdrawals: [
@@ -52,6 +67,59 @@ vi.mock("../employeesApi", () => ({
 describe("salary withdrawal controls", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    accountState.available = "23000.00";
+  });
+  it("updates the selected monthly payroll only after saving", async () => {
+    updatePayroll.mockReturnValue({ unwrap: () => Promise.resolve({}) });
+    render(<SalaryAccountCard employeeId="e" />);
+    fireEvent.click(screen.getByRole("button", { name: "Update payroll" }));
+    expect(updatePayroll).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Payroll month / year")).toHaveValue(
+      "2026-09",
+    );
+    fireEvent.change(screen.getByLabelText("Payroll month / year"), {
+      target: { value: "2026-10" },
+    });
+    fireEvent.change(screen.getByLabelText("Base salary for this month"), {
+      target: { value: "37000" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Save payroll changes" }),
+    );
+    await waitFor(() =>
+      expect(updatePayroll).toHaveBeenCalledWith({
+        employeeId: "e",
+        runId: "r",
+        body: {
+          periodMonth: 10,
+          periodYear: 2026,
+          baseSalary: 37000,
+          manualDeduction: 0,
+          deductionReason: "",
+        },
+      }),
+    );
+  });
+  it("shows non-cash salary offsets separately and disables empty withdrawals", () => {
+    accountState.available = "0.00";
+    render(<SalaryAccountCard employeeId="e" />);
+    expect(screen.getAllByText("Applied to receivable").length).toBe(2);
+    expect(
+      screen.getByRole("button", { name: "Withdraw salary" }),
+    ).toBeDisabled();
+  });
+  it("allows withdrawal when salary remains after offset", () => {
+    accountState.available = "9000.00";
+    render(<SalaryAccountCard employeeId="e" />);
+    expect(
+      screen.getByRole("button", { name: "Withdraw salary" }),
+    ).toBeEnabled();
+  });
+  it("uses the net account availability for a month instead of its unadjusted salary remainder", () => {
+    accountState.available = "15000.00";
+    render(<SalaryAccountCard employeeId="e" />);
+    expect(screen.getAllByText(/15,000/).length).toBe(2);
+    expect(screen.queryByText(/23,000/)).not.toBeInTheDocument();
   });
   it("requires confirmation before cancelling a monthly payroll", async () => {
     render(<SalaryAccountCard employeeId="e" />);
