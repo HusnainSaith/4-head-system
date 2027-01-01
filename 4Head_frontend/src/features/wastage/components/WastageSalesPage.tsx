@@ -60,6 +60,8 @@ import { InvoiceButton } from "@/features/invoices/components/InvoiceButton";
 import { getApiErrorMessage } from "@/lib/api-error";
 import { DepartmentCode, Role } from "@/types/enums";
 import type { CreateSaleRequest, WastageSale } from "../types";
+import { getLastSavedForm, rememberLastSavedForm } from "@/lib/last-saved-form";
+const lastSaleKey = "wastage:sale";
 import {
   useCreateSaleMutation,
   useDeleteSaleMutation,
@@ -236,7 +238,10 @@ export function WastageSalesPage() {
     {
       id: "outstanding",
       header: "Initial receivable",
-      cell: (row) => formatPartyBalance(transactionPartyBalance('sale', row.outstandingAmount)),
+      cell: (row) =>
+        formatPartyBalance(
+          transactionPartyBalance("sale", row.outstandingAmount),
+        ),
       align: "right",
     },
     {
@@ -362,13 +367,17 @@ export function WastageSalesPage() {
         vehicles={vehicles.filter((vehicle) => vehicle.isActive)}
         available={stockQuery.data?.data.quantityKg ?? "—"}
         loading={createState.isLoading || updateState.isLoading}
+        lastCreated={getLastSavedForm<CreateSaleRequest>(lastSaleKey)}
         onClose={close}
-        onSubmit={async (body) => {
+        onSubmit={async (body, saveAndNew) => {
           try {
             if (editing) await updateSale({ id: editing.id, body }).unwrap();
-            else await createSale(body).unwrap();
+            else {
+              await createSale(body).unwrap();
+              rememberLastSavedForm(lastSaleKey, body);
+            }
             toast.success(editing ? "Sale updated" : "Sale recorded");
-            close();
+            if (!saveAndNew || editing) close();
           } catch (error) {
             toast.error(getApiErrorMessage(error));
           }
@@ -402,6 +411,7 @@ export function WastageSalesPage() {
 function SaleDialog({
   open,
   sale,
+  lastCreated,
   parties,
   vehicles,
   available,
@@ -411,12 +421,13 @@ function SaleDialog({
 }: {
   open: boolean;
   sale: WastageSale | null;
+  lastCreated?: CreateSaleRequest;
   parties: Array<{ id: string; name: string }>;
   vehicles: VehicleOption[];
   available: string;
   loading: boolean;
   onClose: () => void;
-  onSubmit: (body: CreateSaleRequest) => Promise<void>;
+  onSubmit: (body: CreateSaleRequest, saveAndNew?: boolean) => Promise<void>;
 }) {
   const {
     register,
@@ -452,17 +463,37 @@ function SaleDialog({
   useEffect(() => {
     if (open) {
       reset({
-        partyId: sale?.partyId ?? "",
-        quantityKg: sale ? Number(sale.quantityKg) : 0,
-        ratePerKg: sale ? Number(sale.ratePerKg) : 0,
-        paymentMethod: sale?.paymentMethod ?? "cash",
-        amountReceived: sale ? Number(sale.amountReceived) : 0,
-        saleDate: sale ? String(sale.saleDate).slice(0, 10) : today(),
-        vehicleId: sale?.vehicleId ?? "",
-        notes: sale?.notes ?? "",
+        partyId: sale?.partyId ?? lastCreated?.partyId ?? "",
+        quantityKg: sale
+          ? Number(sale.quantityKg)
+          : (lastCreated?.quantityKg ?? 0),
+        ratePerKg: sale
+          ? Number(sale.ratePerKg)
+          : (lastCreated?.ratePerKg ?? 0),
+        paymentMethod:
+          sale?.paymentMethod ?? lastCreated?.paymentMethod ?? "cash",
+        amountReceived: sale
+          ? Number(sale.amountReceived)
+          : (lastCreated?.amountReceived ?? 0),
+        saleDate: sale
+          ? String(sale.saleDate).slice(0, 10)
+          : (lastCreated?.saleDate ?? today()),
+        vehicleId: sale?.vehicleId ?? lastCreated?.vehicleId ?? "",
+        notes: sale?.notes ?? lastCreated?.notes ?? "",
       });
+      setAccountSelection(
+        sale
+          ? {}
+          : {
+              cashAccountId: lastCreated?.cashAccountId,
+              bankAccountId: lastCreated?.bankAccountId,
+              bankTransactionMethod: lastCreated?.bankTransactionMethod,
+              chequeNumber: lastCreated?.chequeNumber,
+              appReference: lastCreated?.appReference,
+            },
+      );
     }
-  }, [open, sale, reset]);
+  }, [lastCreated, open, sale, reset]);
   const partyId = useWatch({ control, name: "partyId" });
   const vehicleId = useWatch({ control, name: "vehicleId" });
   const payment = useWatch({ control, name: "paymentMethod" });
@@ -618,6 +649,31 @@ function SaleDialog({
             <Button type="button" variant="outline" onClick={onClose}>
               Cancel
             </Button>
+            {!sale ? (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={loading}
+                onClick={handleSubmit((values) =>
+                  onSubmit(
+                    {
+                      partyId: values.partyId || undefined,
+                      quantityKg: values.quantityKg,
+                      ratePerKg: values.ratePerKg,
+                      paymentMethod: values.paymentMethod,
+                      ...accountSelection,
+                      amountReceived: values.amountReceived,
+                      saleDate: values.saleDate,
+                      vehicleId: values.vehicleId || undefined,
+                      notes: values.notes || undefined,
+                    },
+                    true,
+                  ),
+                )}
+              >
+                Save and New
+              </Button>
+            ) : null}
             <Button type="submit" isLoading={loading}>
               Save
             </Button>
@@ -644,4 +700,7 @@ function Field({
     </div>
   );
 }
-import { formatPartyBalance, transactionPartyBalance } from '@/features/parties/party-balance';
+import {
+  formatPartyBalance,
+  transactionPartyBalance,
+} from "@/features/parties/party-balance";

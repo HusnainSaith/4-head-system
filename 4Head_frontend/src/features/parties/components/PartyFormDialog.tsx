@@ -104,6 +104,7 @@ const partyTypeLabels: Record<PartyType, string> = {
   [PartyType.INVESTOR]: "Investor",
   [PartyType.PARTNER]: "Partner",
   [PartyType.EMPLOYEE]: "Employee",
+  [PartyType.DEPARTMENT_NET_PROFIT]: "Department net profit",
 };
 
 function valuesFor(party?: Party | null): PartyFormValues {

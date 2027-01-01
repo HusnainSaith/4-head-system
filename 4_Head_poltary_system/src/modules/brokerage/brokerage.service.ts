@@ -912,12 +912,18 @@ export class BrokerageService implements OnModuleInit {
       ],
     );
 
+    const accountNetProfit =
+      await this.ledgerService.getDepartmentNetProfitAccountBalance(
+        this.brokerageDepartmentId,
+        from,
+        to,
+      );
     return {
       revenue,
       cogs,
       operatingExpenses,
       payrollExpenses,
-      netProfit,
+      netProfit: accountNetProfit ?? netProfit,
       purchaseQuantityKg,
       saleQuantityKg,
       shrinkageKg,

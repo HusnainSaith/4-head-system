@@ -271,6 +271,36 @@ describe("PartyStatementPage", () => {
     expect(screen.getByText(/Second sale/)).toBeInTheDocument();
   });
 
+  it("shows only date, debit, credit, and running balance for Net Profit statements", () => {
+    setupSuccessfulQueries(
+      [
+        makeEntry({
+          id: "daily-profit",
+          sourceType: "calculated_net_profit",
+          description: "Daily department net profit / loss",
+          entryDate: "2026-12-31",
+          entryType: "credit",
+          amount: "88.00",
+          runningBalance: "-260400.00",
+        }),
+      ],
+      makeParty({
+        id: "net-profit-party",
+        name: "Supply Net Profit",
+        partyType: PartyType.DEPARTMENT_NET_PROFIT,
+        currentBalance: "-260400.00",
+      }),
+      "-260400.00",
+    );
+    renderPage("net-profit-party");
+
+    expect(
+      screen.getAllByRole("columnheader").map((header) => header.textContent),
+    ).toEqual(["Date", "Debit", "Credit", "Running balance"]);
+    expect(screen.queryByText("Payable to party")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /record payment/i })).toBeNull();
+  });
+
   it("shows weight, rate, and total for transaction entries", () => {
     setupSuccessfulQueries([
       makeEntry({

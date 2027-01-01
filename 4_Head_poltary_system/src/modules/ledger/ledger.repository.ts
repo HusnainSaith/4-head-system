@@ -253,8 +253,44 @@ export class LedgerRepository {
     );
   }
 
-  getDepartmentPartyBalances(departmentId: string) {
-    return this.ledgerRepo.manager
+  getDepartmentNetProfitPartyIds(partyIds: string[], departmentId?: string) {
+    if (!partyIds.length) return Promise.resolve([]);
+    return this.ledgerRepo.query(
+      `SELECT id AS "partyId", linked_department_id AS "departmentId"
+         FROM parties
+        WHERE id = ANY($1::uuid[])
+          AND party_type = 'department_net_profit'
+          AND deleted_at IS NULL
+          AND ($2::uuid IS NULL OR linked_department_id = $2::uuid)`,
+      [partyIds, departmentId ?? null],
+    ) as Promise<Array<{ partyId: string; departmentId: string }>>;
+  }
+
+  findDepartmentNetProfitParty(partyId: string) {
+    return this.ledgerRepo.query(
+      `SELECT id AS "partyId", linked_department_id AS "departmentId"
+         FROM parties
+        WHERE id = $1::uuid
+          AND party_type = 'department_net_profit'
+          AND deleted_at IS NULL`,
+      [partyId],
+    ) as Promise<Array<{ partyId: string; departmentId: string }>>;
+  }
+
+  findDepartmentNetProfitPartyByDepartment(departmentId: string) {
+    return this.ledgerRepo.query(
+      `SELECT id AS "partyId"
+         FROM parties
+        WHERE linked_department_id = $1::uuid
+          AND party_type = 'department_net_profit'
+          AND deleted_at IS NULL
+        LIMIT 1`,
+      [departmentId],
+    ) as Promise<Array<{ partyId: string }>>;
+  }
+
+  getDepartmentPartyBalances(departmentId: string, manager?: EntityManager) {
+    return (manager ?? this.ledgerRepo.manager)
       .createQueryBuilder()
       .select('party.id', 'partyId')
       .addSelect('party.name', 'partyName')
@@ -293,6 +329,8 @@ export class LedgerRepository {
         partyName: string;
         partyType: string;
         balance: string;
+        netProfit?: string;
+        settlementAdjustment?: string;
       }>();
   }
 }

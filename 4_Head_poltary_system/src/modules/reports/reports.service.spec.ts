@@ -2,6 +2,27 @@ import { ReportsRepository } from './reports.repository';
 import { ReportsService } from './reports.service';
 
 describe('ReportsService department profit and loss', () => {
+  it('returns daily net profit entries for a department and selected range', async () => {
+    const daily = [{ date: '2026-12-31', netProfit: '-260488.00' }];
+    const repository = {
+      getDepartmentNetProfitByDay: jest.fn().mockResolvedValue(daily),
+    } as unknown as ReportsRepository;
+    const service = new ReportsService(repository);
+
+    await expect(
+      service.getDepartmentNetProfitByDay(
+        'department-1',
+        '2026-12-31',
+        '2026-12-31',
+      ),
+    ).resolves.toEqual(daily);
+    expect(repository.getDepartmentNetProfitByDay).toHaveBeenCalledWith(
+      'department-1',
+      new Date('2026-12-31T00:00:00.000Z'),
+      new Date('2027-01-01T00:00:00.000Z'),
+    );
+  });
+
   it.each(['1000000.00', '-1000000.00', '0.01', '-0.01'])(
     'splits %s into exact thirds with only paisa rounding',
     async (amount) => {

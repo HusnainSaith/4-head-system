@@ -107,19 +107,79 @@ export class LedgerService {
     const end = to ? new Date(to) : new Date();
     const entries = await this.ledgerRepo.findByParty(partyId, start, end);
 
+    const netProfitParty = this.reports &&
+      this.ledgerRepo.findDepartmentNetProfitParty
+      ? (await this.ledgerRepo.findDepartmentNetProfitParty(partyId))[0]
+      : undefined;
+    const dailyNetProfit =
+      netProfitParty && this.reports
+        ? await this.reports.getDepartmentNetProfitByDay(
+            netProfitParty.departmentId,
+            from,
+            to,
+          )
+        : undefined;
     let balanceCents = 0;
-    const withBalance = entries.map((e) => {
-      const amountCents = this.toCents(e.amount);
-      const balanceSign = e.entryType === 'credit' ? 1 : -1;
-      balanceCents += balanceSign * amountCents;
-      return {
-        ...e,
-        runningBalance: this.fromCents(balanceCents),
-        quantityKg: e.quantityKg,
-        ratePerKg: e.ratePerKg,
-        totalAmount: e.totalAmount,
-      };
-    });
+    let withBalance: Array<Record<string, unknown>>;
+    if (dailyNetProfit) {
+      const activity = [
+        ...dailyNetProfit.map((daily) => ({
+          date: daily.date,
+          order: 0,
+          entry: {
+            id: `department-net-profit-${netProfitParty!.departmentId}-${daily.date}`,
+            sourceId: daily.date,
+            departmentId: netProfitParty!.departmentId,
+            partyId,
+            entryDate: daily.date,
+            entryType: moneyToCents(daily.netProfit) < 0n ? 'debit' : 'credit',
+            amount: centsToMoney(
+              moneyToCents(daily.netProfit) < 0n
+                ? -moneyToCents(daily.netProfit)
+                : moneyToCents(daily.netProfit),
+            ),
+            sourceType: 'calculated_net_profit',
+            description: 'Daily department net profit / loss (continuously calculated)',
+          },
+          signedCents: Number(moneyToCents(daily.netProfit)),
+        })),
+        ...entries.map((entry) => ({
+          date: String(entry.entryDate).slice(0, 10),
+          order: 1,
+          entry,
+          signedCents:
+            (entry.entryType === 'credit' ? 1 : -1) *
+            this.toCents(entry.amount),
+        })),
+      ].sort((left, right) =>
+        left.date === right.date
+          ? left.order - right.order
+          : left.date.localeCompare(right.date),
+      );
+      withBalance = activity.map(({ entry, signedCents }) => {
+        balanceCents += signedCents;
+        return {
+          ...entry,
+          runningBalance: this.fromCents(balanceCents),
+          quantityKg: 'quantityKg' in entry ? entry.quantityKg : undefined,
+          ratePerKg: 'ratePerKg' in entry ? entry.ratePerKg : undefined,
+          totalAmount: 'totalAmount' in entry ? entry.totalAmount : undefined,
+        };
+      });
+    } else {
+      withBalance = entries.map((entry) => {
+        const amountCents = this.toCents(entry.amount);
+        const balanceSign = entry.entryType === 'credit' ? 1 : -1;
+        balanceCents += balanceSign * amountCents;
+        return {
+          ...entry,
+          runningBalance: this.fromCents(balanceCents),
+          quantityKg: entry.quantityKg,
+          ratePerKg: entry.ratePerKg,
+          totalAmount: entry.totalAmount,
+        };
+      });
+    }
 
     const accruals = (
       (await this.reports?.getPartnerAccruals(from, to, [partyId])) ?? []
@@ -148,6 +208,20 @@ export class LedgerService {
       entries: [...withBalance, ...profitEntries],
       closingBalance: closing,
     };
+  }
+
+  async getDepartmentNetProfitAccountBalance(
+    departmentId: string,
+    from?: string,
+    to?: string,
+  ): Promise<string | undefined> {
+    const [account] =
+      await this.ledgerRepo.findDepartmentNetProfitPartyByDepartment(
+        departmentId,
+      );
+    if (!account) return undefined;
+    return (await this.getPartyStatement(account.partyId, from, to))
+      .closingBalance;
   }
 
   findBySource(
@@ -179,12 +253,44 @@ export class LedgerService {
           ),
         );
     }
+    if (this.reports && this.ledgerRepo.getDepartmentNetProfitPartyIds) {
+      const netProfitParties =
+        await this.ledgerRepo.getDepartmentNetProfitPartyIds(
+          partyIds,
+          departmentId,
+        );
+      const netProfitByDepartment = new Map<string, string>();
+      for (const party of netProfitParties) {
+        let netProfit = netProfitByDepartment.get(party.departmentId);
+        if (netProfit === undefined) {
+          netProfit = (
+            await this.reports.getDepartmentProfitLoss(
+              undefined,
+              undefined,
+              party.departmentId,
+            )
+          ).find((department) => department.departmentId === party.departmentId)
+            ?.netProfit ?? '0.00';
+          netProfitByDepartment.set(party.departmentId, netProfit);
+        }
+        balances.set(
+          party.partyId,
+          centsToMoney(
+            moneyToCents(balances.get(party.partyId) ?? '0.00') +
+              moneyToCents(netProfit),
+          ),
+        );
+      }
+    }
     return balances;
   }
 
-  async getDepartmentPartyBalances(departmentId: string) {
+  async getDepartmentPartyBalances(
+    departmentId: string,
+    manager?: EntityManager,
+  ) {
     const parties =
-      await this.ledgerRepo.getDepartmentPartyBalances(departmentId);
+      await this.ledgerRepo.getDepartmentPartyBalances(departmentId, manager);
     for (const partner of (await this.reports?.getPartnerAccruals()) ?? []) {
       if (partner.departmentId !== departmentId) continue;
       let party = parties.find((p) => p.partyId === partner.partyId);
@@ -201,6 +307,28 @@ export class LedgerService {
         moneyToCents(Number(party.balance).toFixed(2)) +
           moneyToCents(partner.profitShare),
       );
+    }
+    if (this.reports) {
+      const netProfitParty = parties.find(
+        (party) => party.partyType === 'department_net_profit',
+      );
+      if (netProfitParty) {
+        const netProfit = (
+          await this.reports.getDepartmentProfitLoss(
+            undefined,
+            undefined,
+            departmentId,
+          )
+        ).find((department) => department.departmentId === departmentId)
+          ?.netProfit;
+        if (netProfit !== undefined) {
+          netProfitParty.netProfit = netProfit;
+          netProfitParty.settlementAdjustment = netProfitParty.balance;
+          netProfitParty.balance = centsToMoney(
+            moneyToCents(netProfitParty.balance) + moneyToCents(netProfit),
+          );
+        }
+      }
     }
     let receivableCents = 0;
     let payableCents = 0;
@@ -220,8 +348,15 @@ export class LedgerService {
     };
   }
 
-  async getPartyDepartmentBalance(partyId: string, departmentId: string) {
-    const balances = await this.getDepartmentPartyBalances(departmentId);
+  async getPartyDepartmentBalance(
+    partyId: string,
+    departmentId: string,
+    manager?: EntityManager,
+  ) {
+    const balances = await this.getDepartmentPartyBalances(
+      departmentId,
+      manager,
+    );
     return balances.parties.find((party) => party.partyId === partyId)?.balance;
   }
 

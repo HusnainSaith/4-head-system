@@ -18,6 +18,9 @@ const databaseConfig = (): TypeOrmModuleOptions => ({
   entities: [__dirname + '/../modules/**/*.entity.{ts,js}'],
 
   migrations: [__dirname + '/../../migrations/*.{ts,js}'],
+  // PostgreSQL requires newly added enum values to be committed before later
+  // migrations can reference them (for example in indexes or inserted rows).
+  migrationsTransactionMode: 'each',
 
   synchronize: false,
 

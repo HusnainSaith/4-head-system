@@ -440,9 +440,18 @@ export class ReportsRepository {
       .exist({ where: { partyId: In(partyIds) } });
   }
 
-  async getDepartmentProfitLoss(from: Date, to: Date, includeInactive = false) {
+  async getDepartmentProfitLoss(
+    from: Date,
+    to: Date,
+    includeInactive = false,
+    departmentId?: string,
+  ) {
+    const where = {
+      ...(includeInactive ? {} : { isActive: true }),
+      ...(departmentId ? { id: departmentId } : {}),
+    };
     const departments = await this.departmentRepo.find({
-      where: includeInactive ? {} : { isActive: true },
+      where,
       order: { name: 'ASC' },
     });
     const salesRepositories: Record<Department['type'], Repository<any>> = {
@@ -549,6 +558,89 @@ export class ReportsRepository {
         };
       }),
     );
+  }
+
+  async getDepartmentNetProfitByDay(
+    departmentId: string,
+    from: Date,
+    to: Date,
+  ): Promise<Array<{ date: string; netProfit: string }>> {
+    const startDate = from.toISOString().slice(0, 10);
+    const inclusiveEnd = new Date(to);
+    inclusiveEnd.setUTCDate(inclusiveEnd.getUTCDate() - 1);
+    const endDate = inclusiveEnd.toISOString().slice(0, 10);
+    if (endDate < startDate) return [];
+
+    // Candidate dates come from sources that feed the existing P&L calculation.
+    // The existing report calculation remains the single source of truth for each day.
+    const dates: Array<{ date: string | Date }> = await this.departmentRepo.manager.query(
+      `SELECT DISTINCT activity_date::date AS date
+         FROM (
+           SELECT sale_date AS activity_date FROM supply_sales
+            WHERE department_id = $1 AND deleted_at IS NULL
+           UNION ALL
+           SELECT purchase_date FROM supply_purchases
+            WHERE department_id = $1 AND deleted_at IS NULL
+           UNION ALL
+           SELECT sale_date FROM brokerage_sales
+            WHERE department_id = $1 AND deleted_at IS NULL
+           UNION ALL
+           SELECT purchase_date FROM brokerage_purchases
+            WHERE department_id = $1 AND deleted_at IS NULL
+           UNION ALL
+           SELECT sale_date FROM wastage_sales
+            WHERE department_id = $1 AND deleted_at IS NULL
+           UNION ALL
+           SELECT purchase_date FROM wastage_purchases
+            WHERE department_id = $1 AND deleted_at IS NULL
+           UNION ALL
+           SELECT sale_date FROM shop_sales
+            WHERE department_id = $1 AND deleted_at IS NULL
+           UNION ALL
+           SELECT expense_date FROM expenses
+            WHERE department_id = $1 AND deleted_at IS NULL
+           UNION ALL
+           SELECT ${PAYROLL_REPORT_DATE} AS activity_date
+             FROM ledger_entries le
+             JOIN chart_of_accounts coa ON coa.id = le.account_id
+            WHERE le.department_id = $1
+              AND coa.code IN ('revenue', 'cogs', 'other_income', 'operating_expense', 'payroll_expense', 'retained_earnings')
+           UNION ALL
+           SELECT bonus.bonus_date
+             FROM employee_bonuses bonus
+             JOIN employees employee ON employee.id = bonus.employee_id
+            WHERE employee.department_id = $1 AND bonus.deleted_at IS NULL
+         ) activity_dates
+        WHERE activity_date >= $2::date AND activity_date <= $3::date
+        ORDER BY date`,
+      [departmentId, startDate, endDate],
+    );
+
+    const result: Array<{ date: string; netProfit: string }> = [];
+    const batchSize = 4;
+    for (let offset = 0; offset < dates.length; offset += batchSize) {
+      const batch = dates.slice(offset, offset + batchSize);
+      const dailyReports = await Promise.all(
+        batch.map(async ({ date: rawDate }) => {
+          const date =
+            rawDate instanceof Date
+              ? rawDate.toISOString().slice(0, 10)
+              : String(rawDate).slice(0, 10);
+          const dayStart = new Date(`${date}T00:00:00.000Z`);
+          const dayEnd = new Date(dayStart);
+          dayEnd.setUTCDate(dayEnd.getUTCDate() + 1);
+          const [report] = await this.getDepartmentProfitLoss(
+            dayStart,
+            dayEnd,
+            false,
+            departmentId,
+          );
+          return { date, netProfit: report?.netProfit ?? '0.00' };
+        }),
+      );
+      result.push(...dailyReports.filter((entry) => Number(entry.netProfit) !== 0));
+    }
+    return result;
   }
 
   private async sumTableByDepartment(

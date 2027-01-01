@@ -86,6 +86,31 @@ export async function seedDepartments(dataSource: DataSource) {
     }
 
     await partyRepo.save(internalParty);
+
+    let netProfitParty = await partyRepo.findOne({
+      where: {
+        partyType: PartyTypeEnum.DEPARTMENT_NET_PROFIT,
+        linkedDepartmentId: department.id,
+      },
+    });
+    if (!netProfitParty) {
+      netProfitParty = partyRepo.create({
+        partyType: PartyTypeEnum.DEPARTMENT_NET_PROFIT,
+        name: `${department.name} Net Profit`,
+        linkedDepartmentId: department.id,
+        primaryDepartmentId: department.id,
+        departments: [department],
+        openingBalance: '0.00',
+        notes: `System-managed net profit settlement account for department ${department.id}`,
+      });
+    } else {
+      netProfitParty.name = `${department.name} Net Profit`;
+      netProfitParty.linkedDepartmentId = department.id;
+      netProfitParty.primaryDepartmentId = department.id;
+      netProfitParty.departments = [department];
+      netProfitParty.notes = `System-managed net profit settlement account for department ${department.id}`;
+    }
+    await partyRepo.save(netProfitParty);
   }
 
   let product = await productRepo.findOneBy({ sku: 'LIVE-CHICKEN-KG' });

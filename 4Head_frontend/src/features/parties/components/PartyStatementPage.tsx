@@ -102,6 +102,7 @@ const partyTypeLabels: Record<PartyType, string> = {
   [PartyType.INVESTOR]: "Investor",
   [PartyType.PARTNER]: "Partner",
   [PartyType.EMPLOYEE]: "Employee",
+  [PartyType.DEPARTMENT_NET_PROFIT]: "Department net profit",
 };
 
 const money = new Intl.NumberFormat("en-PK", {
@@ -154,6 +155,9 @@ const paymentSchema = z.object({
 });
 
 type PaymentFormValues = z.infer<typeof paymentSchema>;
+type SavedPartyPaymentForm = PaymentFormValues & {
+  accountSelection: PaymentAccountSelection;
+};
 
 function RecordPaymentDialog({
   partyId,
@@ -170,6 +174,7 @@ function RecordPaymentDialog({
   const [updatePayment, updateState] = useUpdatePartyPaymentMutation();
   const [accountSelection, setAccountSelection] =
     useState<PaymentAccountSelection>({});
+  const [lastSavedForm, setLastSavedForm] = useState<SavedPartyPaymentForm>();
   const form = useForm<PaymentFormValues>({
     resolver: zodResolver(paymentSchema),
     defaultValues: {
@@ -188,18 +193,22 @@ function RecordPaymentDialog({
 
   useEffect(() => {
     if (open) {
-      form.reset({
-        amount: editingEntry?.amount ?? "",
-        paymentDate:
-          editingEntry?.entryDate ?? new Date().toISOString().slice(0, 10),
-        paymentMethod: "cash",
-        direction: editingEntry?.entryType === "credit" ? "received" : "paid",
-        notes: editingEntry?.description ?? "",
-      });
+      const saved = !editingEntry ? lastSavedForm : undefined;
+      form.reset(
+        saved ?? {
+          amount: editingEntry?.amount ?? "",
+          paymentDate:
+            editingEntry?.entryDate ?? new Date().toISOString().slice(0, 10),
+          paymentMethod: "cash",
+          direction: editingEntry?.entryType === "credit" ? "received" : "paid",
+          notes: editingEntry?.description ?? "",
+        },
+      );
+      setAccountSelection(saved?.accountSelection ?? {});
     }
-  }, [editingEntry, form, open]);
+  }, [editingEntry, form, lastSavedForm, open]);
 
-  const onSubmit = async (values: PaymentFormValues) => {
+  const onSubmit = async (values: PaymentFormValues, saveAndNew = false) => {
     form.clearErrors("root");
     try {
       const body = {
@@ -220,9 +229,13 @@ function RecordPaymentDialog({
       } else {
         await recordPayment({ id: partyId, body }).unwrap();
         toast.success("Payment recorded");
+        setLastSavedForm({ ...values, accountSelection });
       }
-      form.reset();
-      onOpenChange(false);
+      if (saveAndNew && !editingEntry) {
+        form.clearErrors();
+      } else {
+        onOpenChange(false);
+      }
     } catch (error) {
       const message = getApiErrorMessage(error);
       form.setError("root.server", { type: "server", message });
@@ -250,7 +263,7 @@ function RecordPaymentDialog({
         <Form {...form}>
           <form
             className="space-y-4"
-            onSubmit={form.handleSubmit(onSubmit)}
+            onSubmit={form.handleSubmit((values) => onSubmit(values))}
             noValidate
           >
             {form.formState.errors.root?.server?.message ? (
@@ -344,6 +357,18 @@ function RecordPaymentDialog({
                 onClick={() => onOpenChange(false)}
               >
                 Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={
+                  recordState.isLoading ||
+                  updateState.isLoading ||
+                  Boolean(editingEntry)
+                }
+                onClick={form.handleSubmit((values) => onSubmit(values, true))}
+              >
+                Save and New
               </Button>
               <Button
                 type="submit"
@@ -698,9 +723,11 @@ export function PartyStatementPage({
   );
   const isInvestorParty =
     partyQuery.data?.data.partyType === PartyType.INVESTOR;
+  const isNetProfitParty =
+    partyQuery.data?.data.partyType === PartyType.DEPARTMENT_NET_PROFIT;
 
-  const columns = useMemo<DataTableColumn<PartyStatementEntry>[]>(
-    () => [
+  const columns = useMemo<DataTableColumn<PartyStatementEntry>[]>(() => {
+    const statementColumns: DataTableColumn<PartyStatementEntry>[] = [
       {
         id: "entryDate",
         header: "Date",
@@ -927,23 +954,33 @@ export function PartyStatementPage({
             </span>
           ),
       },
-    ],
-    [
-      deletePartyPayment,
-      deleteAdjustment,
-      id,
-      isInvestorParty,
-      departmentsQuery.data,
-      deleteBrokerageSale,
-      deleteBrokeragePurchase,
-      deleteWastageSale,
-      deleteWastagePurchase,
-      deleteShopSale,
-      deleteShopPurchase,
-      deleteSupplySale,
-      deleteSupplyPurchase,
-    ],
-  );
+    ];
+    if (!isNetProfitParty) return statementColumns;
+    const netProfitColumnIds = new Set([
+      "entryDate",
+      "debit",
+      "credit",
+      "runningBalance",
+    ]);
+    return statementColumns.filter((column) =>
+      netProfitColumnIds.has(column.id),
+    );
+  }, [
+    deletePartyPayment,
+    deleteAdjustment,
+    id,
+    isInvestorParty,
+    isNetProfitParty,
+    departmentsQuery.data,
+    deleteBrokerageSale,
+    deleteBrokeragePurchase,
+    deleteWastageSale,
+    deleteWastagePurchase,
+    deleteShopSale,
+    deleteShopPurchase,
+    deleteSupplySale,
+    deleteSupplyPurchase,
+  ]);
 
   // --- Guard: missing id ---
   if (!id) {
@@ -995,6 +1032,7 @@ export function PartyStatementPage({
 
   const closingBalance = fullStatementQuery.data?.data.closingBalance ?? "0.00";
   const isInternal = partyData.partyType === PartyType.INTERNAL_DEPARTMENT;
+  const isNetProfit = isNetProfitParty;
   const isInvestor = partyData.partyType === PartyType.INVESTOR;
   const departmentOptions = [
     ...partyData.departments,
@@ -1043,8 +1081,8 @@ export function PartyStatementPage({
         }
         actions={
           <div className="flex flex-wrap items-center gap-2 print:hidden">
-            <BalanceBadge balance={closingBalance} />
-            {!isInternal && !employeeView ? (
+            {!isNetProfit && <BalanceBadge balance={closingBalance} />}
+            {!isInternal && !isNetProfit && !employeeView ? (
               <>
                 <Button
                   variant="outline"
@@ -1074,7 +1112,7 @@ export function PartyStatementPage({
                 </Button>
               </>
             ) : null}
-            {!isInternal && !isInvestor ? (
+            {!isInternal && !isNetProfit && !isInvestor ? (
               <Button onClick={() => setPaymentDialogOpen(true)}>
                 <ReceiptText className="h-4 w-4" aria-hidden />
                 Record payment
@@ -1084,20 +1122,22 @@ export function PartyStatementPage({
         }
       />
 
-      <StatCardGrid>
-        <StatCard
-          label="Payable to party"
-          value={money.format(Math.max(Number(closingBalance), 0))}
-          icon={TrendingUp}
-          tone="danger"
-        />
-        <StatCard
-          label="Receivable from party"
-          value={money.format(Math.max(-Number(closingBalance), 0))}
-          icon={TrendingDown}
-          tone="success"
-        />
-      </StatCardGrid>
+      {!isNetProfit && (
+        <StatCardGrid>
+          <StatCard
+            label="Payable to party"
+            value={money.format(Math.max(Number(closingBalance), 0))}
+            icon={TrendingUp}
+            tone="danger"
+          />
+          <StatCard
+            label="Receivable from party"
+            value={money.format(Math.max(-Number(closingBalance), 0))}
+            icon={TrendingDown}
+            tone="success"
+          />
+        </StatCardGrid>
+      )}
 
       {/* Date range filter */}
       <div className="grid gap-4 sm:grid-cols-2 print:hidden">
@@ -1136,6 +1176,7 @@ export function PartyStatementPage({
                 entries,
                 filteredStatementQuery.data?.data.closingBalance ??
                   periodClosingBalance,
+                isNetProfit,
               ),
             )
           }
@@ -1157,26 +1198,37 @@ export function PartyStatementPage({
         getRowId={(entry) => entry.id}
         footerContent={
           entries.length ? (
-            <>
+            isNetProfit ? (
               <tr className="statement-total-row">
-                <td colSpan={4} className="text-right">
-                  Total
-                </td>
+                <td>Total</td>
                 <td className="text-right">{money.format(totalDebit)}</td>
                 <td className="text-right">{money.format(totalCredit)}</td>
                 <td className="text-right">
                   {formatPartyBalance(periodClosingBalance)}
                 </td>
               </tr>
-              <tr className="statement-closing-row">
-                <td colSpan={7} className="text-right">
-                  Closing Balance
-                </td>
-                <td className="text-right">
-                  {formatPartyBalance(periodClosingBalance)}
-                </td>
-              </tr>
-            </>
+            ) : (
+              <>
+                <tr className="statement-total-row">
+                  <td colSpan={4} className="text-right">
+                    Total
+                  </td>
+                  <td className="text-right">{money.format(totalDebit)}</td>
+                  <td className="text-right">{money.format(totalCredit)}</td>
+                  <td className="text-right">
+                    {formatPartyBalance(periodClosingBalance)}
+                  </td>
+                </tr>
+                <tr className="statement-closing-row">
+                  <td colSpan={7} className="text-right">
+                    Closing Balance
+                  </td>
+                  <td className="text-right">
+                    {formatPartyBalance(periodClosingBalance)}
+                  </td>
+                </tr>
+              </>
+            )
           ) : null
         }
         emptyContent={

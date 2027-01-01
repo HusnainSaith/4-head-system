@@ -9,6 +9,7 @@ export enum PartyTypeEnum {
   INVESTOR = 'investor',
   PARTNER = 'partner',
   EMPLOYEE = 'employee',
+  DEPARTMENT_NET_PROFIT = 'department_net_profit',
 }
 
 /** User roles that may be linked one-to-one with an external Party record. */

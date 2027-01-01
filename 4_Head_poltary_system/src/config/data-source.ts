@@ -22,6 +22,8 @@ export const AppDataSource = new DataSource({
   entities: ['src/modules/**/*.entity.ts'],
 
   migrations: ['migrations/*.ts'],
+  // Keep enum additions committed before subsequent migrations use the value.
+  migrationsTransactionMode: 'each',
   synchronize: false,
   logging: true,
   namingStrategy: new SnakeNamingStrategy(),

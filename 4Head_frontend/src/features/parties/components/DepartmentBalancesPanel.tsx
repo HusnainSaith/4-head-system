@@ -29,7 +29,7 @@ import {
   useGetDepartmentBalancesQuery,
   useRecordPartyPaymentMutation,
 } from "../partiesApi";
-import type { DepartmentPartyBalance } from "../types";
+import { PartyType, type DepartmentPartyBalance } from "../types";
 import { DepartmentPaymentHistory } from "./DepartmentPaymentHistory";
 
 const money = new Intl.NumberFormat("en-PK", {
@@ -48,10 +48,16 @@ export function DepartmentBalancesPanel({
   const query = useGetDepartmentBalancesQuery(departmentCode);
   const [direction, setDirection] = useState<Direction | null>(null);
   const data = query.data?.data;
+  const netProfitAccount = data?.parties.find(
+    (party) => party.partyType === PartyType.DEPARTMENT_NET_PROFIT,
+  );
+  const paymentParties = (data?.parties ?? []).filter(
+    (party) => party.partyType !== PartyType.DEPARTMENT_NET_PROFIT,
+  );
 
   return (
     <section className="space-y-3" aria-label="Department party balances">
-      <div className="grid gap-4 md:grid-cols-2">
+      <div className="grid gap-4 md:grid-cols-3">
         <StatCard
           label="Total receivable"
           tone="success"
@@ -74,6 +80,18 @@ export function DepartmentBalancesPanel({
           delta="Department owes parties"
           trend={Number(data?.totalPayable ?? 0) > 0 ? "down" : "neutral"}
         />
+        {netProfitAccount ? (
+          <StatCard
+            label="Net Profit account"
+            tone={Number(netProfitAccount.balance) >= 0 ? "success" : "danger"}
+            value={
+              query.isLoading
+                ? "…"
+                : formatPartyBalance(netProfitAccount.balance)
+            }
+            delta={`P&L ${formatPartyBalance(netProfitAccount.netProfit ?? "0.00")} · Settlements ${formatPartyBalance(netProfitAccount.settlementAdjustment ?? "0.00")}`}
+          />
+        ) : null}
       </div>
       {query.isError ? (
         <Alert variant="destructive">
@@ -89,18 +107,26 @@ export function DepartmentBalancesPanel({
           </AlertDescription>
         </Alert>
       ) : null}
+      {netProfitAccount ? (
+        <a
+          className="inline-flex text-sm font-medium text-primary underline-offset-4 hover:underline"
+          href={`/parties/${netProfitAccount.partyId}`}
+        >
+          View Net Profit account statement
+        </a>
+      ) : null}
       <div className="flex flex-wrap gap-2">
         <Button
           variant="outline"
           onClick={() => setDirection("paid")}
-          disabled={!data?.parties.length}
+          disabled={!paymentParties.length}
         >
           <ArrowUpFromLine /> Record payment
         </Button>
         <Button
           variant="outline"
           onClick={() => setDirection("received")}
-          disabled={!data?.parties.some((p) => Number(p.balance) !== 0)}
+          disabled={!paymentParties.some((p) => Number(p.balance) !== 0)}
         >
           <ArrowDownToLine /> Record receipt
         </Button>
@@ -108,10 +134,15 @@ export function DepartmentBalancesPanel({
       <DepartmentPaymentDialog
         direction={direction}
         departmentId={data?.departmentId}
-        parties={data?.parties ?? []}
+        parties={paymentParties}
         onClose={() => setDirection(null)}
       />
-      {data?.departmentId ? <DepartmentPaymentHistory key={data.departmentId} departmentId={data.departmentId} /> : null}
+      {data?.departmentId ? (
+        <DepartmentPaymentHistory
+          key={data.departmentId}
+          departmentId={data.departmentId}
+        />
+      ) : null}
     </section>
   );
 }
@@ -128,14 +159,18 @@ function DepartmentPaymentDialog({
   onClose: () => void;
 }) {
   const eligibleParties = useMemo(
-    () => parties,
+    () =>
+      parties.filter(
+        (party) => party.partyType !== PartyType.DEPARTMENT_NET_PROFIT,
+      ),
     [parties],
   );
   const [partyId, setPartyId] = useState("");
   const [partySearch, setPartySearch] = useState("");
   const [amount, setAmount] = useState("");
   const [paymentMethod, setPaymentMethod] = useState<"cash" | "bank">("cash");
-  const [accountSelection, setAccountSelection] = useState<PaymentAccountSelection>({});
+  const [accountSelection, setAccountSelection] =
+    useState<PaymentAccountSelection>({});
   const [paymentDate, setPaymentDate] = useState(
     new Date().toISOString().slice(0, 10),
   );
@@ -155,21 +190,17 @@ function DepartmentPaymentDialog({
     direction === "paid" &&
     (Number(selected?.balance ?? 0) <= 0 || Number(amount) > available);
   const isReceiptBalanceHint =
-    direction === "received" && Number(amount) > 0 &&
+    direction === "received" &&
+    Number(amount) > 0 &&
     (Number(selected?.balance ?? 0) > 0 || Number(amount) > available);
 
   const resetAndClose = () => {
-    setPartyId("");
     setPartySearch("");
-    setAmount("");
     setError("");
-    setPaymentMethod("cash");
-    setAccountSelection({});
     onClose();
   };
 
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const submit = async (saveAndNew = false) => {
     const value = Number(amount);
     if (!partyId || !departmentId) {
       setError("Select a party.");
@@ -195,7 +226,8 @@ function DepartmentPaymentDialog({
       toast.success(
         direction === "paid" ? "Payment recorded" : "Receipt recorded",
       );
-      resetAndClose();
+      if (!saveAndNew) resetAndClose();
+      else setError("");
     } catch (requestError) {
       const message = getApiErrorMessage(requestError);
       setError(message);
@@ -219,7 +251,13 @@ function DepartmentPaymentDialog({
               : "Record money received by the business from a party."}
           </DialogDescription>
         </DialogHeader>
-        <form className="space-y-4" onSubmit={submit}>
+        <form
+          className="space-y-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit();
+          }}
+        >
           {error ? (
             <Alert variant="destructive">
               <AlertDescription>{error}</AlertDescription>
@@ -244,7 +282,8 @@ function DepartmentPaymentDialog({
                 {visibleParties.length ? (
                   visibleParties.map((party) => (
                     <SelectItem key={party.partyId} value={party.partyId}>
-                      {party.partyName} — {Number(party.balance) >= 0 ? "+" : "-"}
+                      {party.partyName} —{" "}
+                      {Number(party.balance) >= 0 ? "+" : "-"}
                       {money.format(Math.abs(Number(party.balance)))}
                     </SelectItem>
                   ))
@@ -262,23 +301,39 @@ function DepartmentPaymentDialog({
               id="department-payment-amount"
               type="number"
               min="0.01"
-              max={direction === "paid" && !isAdvancePayment && available ? available : undefined}
+              max={
+                direction === "paid" && !isAdvancePayment && available
+                  ? available
+                  : undefined
+              }
               step="0.01"
               value={amount}
               onChange={(event) => setAmount(event.target.value)}
             />
             {selected ? (
               <p className="text-xs text-muted-foreground">
-                Current balance: {formatPartyBalance(selected.balance)} {partyBalanceLabel(selected.balance)}
+                Current balance: {formatPartyBalance(selected.balance)}{" "}
+                {partyBalanceLabel(selected.balance)}
               </p>
             ) : null}
-            {selected && Number(amount) > 0 ? <p className="text-xs text-muted-foreground">
-              Balance after {direction === 'received' ? 'receipt' : 'payment'}: {formatPartyBalance(Number(selected.balance) + (direction === 'received' ? 1 : -1) * Number(amount))} {partyBalanceLabel(Number(selected.balance) + (direction === 'received' ? 1 : -1) * Number(amount))}
-            </p> : null}
+            {selected && Number(amount) > 0 ? (
+              <p className="text-xs text-muted-foreground">
+                Balance after {direction === "received" ? "receipt" : "payment"}
+                :{" "}
+                {formatPartyBalance(
+                  Number(selected.balance) +
+                    (direction === "received" ? 1 : -1) * Number(amount),
+                )}{" "}
+                {partyBalanceLabel(
+                  Number(selected.balance) +
+                    (direction === "received" ? 1 : -1) * Number(amount),
+                )}
+              </p>
+            ) : null}
             {isAdvancePayment ? (
               <p className="text-xs text-amber-700">
-                This is an additional payment/advance. Cash or bank decreases and
-                the party's receivable balance increases.
+                This is an additional payment/advance. Cash or bank decreases
+                and the party's receivable balance increases.
               </p>
             ) : null}
             {isReceiptBalanceHint ? (
@@ -293,9 +348,10 @@ function DepartmentPaymentDialog({
             <Label>Payment method</Label>
             <Select
               value={paymentMethod}
-              onValueChange={(value) =>
-                (setPaymentMethod(value as "cash" | "bank"), setAccountSelection({}))
-              }
+              onValueChange={(value) => (
+                setPaymentMethod(value as "cash" | "bank"),
+                setAccountSelection({})
+              )}
             >
               <SelectTrigger>
                 <SelectValue />
@@ -306,7 +362,13 @@ function DepartmentPaymentDialog({
               </SelectContent>
             </Select>
           </div>
-          <PaymentAccountFields paymentMethod={paymentMethod} value={accountSelection} onChange={setAccountSelection} departmentId={departmentId} adminOnly />
+          <PaymentAccountFields
+            paymentMethod={paymentMethod}
+            value={accountSelection}
+            onChange={setAccountSelection}
+            departmentId={departmentId}
+            adminOnly
+          />
           <div className="space-y-1.5">
             <Label htmlFor="department-payment-date">Date</Label>
             <Input
@@ -330,6 +392,14 @@ function DepartmentPaymentDialog({
             <Button type="button" variant="outline" onClick={resetAndClose}>
               Cancel
             </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={paymentState.isLoading}
+              onClick={() => void submit(true)}
+            >
+              Save and New
+            </Button>
             <Button type="submit" isLoading={paymentState.isLoading}>
               Save
             </Button>
@@ -339,4 +409,4 @@ function DepartmentPaymentDialog({
     </Dialog>
   );
 }
-import { formatPartyBalance, partyBalanceLabel } from '../party-balance';
+import { formatPartyBalance, partyBalanceLabel } from "../party-balance";

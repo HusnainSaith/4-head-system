@@ -46,4 +46,24 @@ describe("dedicated statement print document", () => {
       partyStatementPrintHtml("Customer", "2026-10-18", "2026-10-18", [], "0"),
     ).toContain("No entries");
   });
+
+  it("prints Net Profit statements with only the four ledger columns", () => {
+    const html = partyStatementPrintHtml(
+      "Supply Net Profit",
+      "2026-12-31",
+      "2026-12-31",
+      [row],
+      "-349912.00",
+      true,
+    );
+
+    expect(html).toContain("<th>Date</th>");
+    expect(html).toContain("<th>Debit</th>");
+    expect(html).toContain("<th>Credit</th>");
+    expect(html).toContain("<th>Running balance</th>");
+    expect(html).not.toContain("<th>Type</th>");
+    expect(html).not.toContain("<th>Notes</th>");
+    expect(html).not.toContain("<th>Kg</th>");
+    expect(html).not.toContain("<th>Rate/kg</th>");
+  });
 });

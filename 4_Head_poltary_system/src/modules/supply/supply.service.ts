@@ -900,7 +900,19 @@ export class SupplyService implements OnModuleInit {
       report(true),
       report(false),
     ]);
-    return { externalOnly, includingInternalTransfers };
+    const accountNetProfit =
+      await this.ledgerService.getDepartmentNetProfitAccountBalance(
+        this.supplyDeptId,
+        from,
+        to,
+      );
+    return {
+      externalOnly:
+        accountNetProfit === undefined
+          ? externalOnly
+          : { ...externalOnly, netProfit: accountNetProfit },
+      includingInternalTransfers,
+    };
   }
 
   /**

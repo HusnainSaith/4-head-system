@@ -76,6 +76,17 @@ describe('PartiesService department payment validation', () => {
     );
   });
 
+  it('rejects direct cash payments to a department net profit account', async () => {
+    repository.findById.mockResolvedValue({
+      id: 'net-profit-1',
+      partyType: PartyTypeEnum.DEPARTMENT_NET_PROFIT,
+    } as never);
+    await expect(
+      service.recordPayment('net-profit-1', payment),
+    ).rejects.toThrow('Net profit accounts can only be changed through party settlements');
+    expect(dataSource.transaction).not.toHaveBeenCalled();
+  });
+
   it('increases a positive payable balance when money is received', async () => {
     ledger.getPartyDepartmentBalance.mockResolvedValue('9026.00');
     const paymentRepository = {
@@ -306,6 +317,10 @@ describe('PartiesService party-to-party settlement', () => {
     (dataSource.transaction as unknown as jest.Mock).mockImplementation(
       async (callback: (manager: EntityManager) => Promise<unknown>) =>
         callback({
+          query: jest.fn().mockResolvedValue([
+            { id: dto.payablePartyId, name: 'Farm', linkedToDepartment: true },
+            { id: dto.receivablePartyId, name: 'Buyer', linkedToDepartment: true },
+          ]),
           getRepository: () => settlementRepository,
         } as unknown as EntityManager),
     );
@@ -349,6 +364,66 @@ describe('PartiesService party-to-party settlement', () => {
     expect(dataSource.transaction).not.toHaveBeenCalled();
   });
 
+  it('rejects parties that are not linked to the settlement department', async () => {
+    const settlementRepository = { create: jest.fn(), save: jest.fn() };
+    (dataSource.transaction as jest.Mock).mockImplementation(async callback =>
+      callback({
+        query: jest.fn().mockResolvedValue([
+          { id: dto.payablePartyId, name: 'Farm', linkedToDepartment: true },
+          { id: dto.receivablePartyId, name: 'Buyer', linkedToDepartment: false },
+        ]),
+        getRepository: () => settlementRepository,
+      }),
+    );
+    await expect(service.createPartySettlement(dto, 'admin-1')).rejects.toThrow(
+      'Both settlement parties must be linked to the selected department',
+    );
+    expect(settlementRepository.save).not.toHaveBeenCalled();
+    expect(ledger.post).not.toHaveBeenCalled();
+  });
+
+  it('transfers from a linked net profit account through the ordinary ledger settlement path', async () => {
+    ledger.getPartyDepartmentBalance
+      .mockReset()
+      .mockResolvedValueOnce('1000.00')
+      .mockResolvedValueOnce('25.00');
+    const settlementRepository = {
+      create: jest.fn((value) => value),
+      save: jest.fn(async (value) => ({ id: 'profit-settlement', ...value })),
+      findOneOrFail: jest.fn(async () => ({ id: 'profit-settlement' })),
+    };
+    (dataSource.transaction as jest.Mock).mockImplementation(async callback =>
+      callback({
+        query: jest.fn().mockResolvedValue([
+          { id: 'net-profit-1', name: 'Brokerage Net Profit', linkedToDepartment: true },
+          { id: 'farm-1', name: 'Farm', linkedToDepartment: true },
+        ]),
+        getRepository: () => settlementRepository,
+      }),
+    );
+    await service.createPartySettlement({
+      payablePartyId: 'net-profit-1',
+      receivablePartyId: 'farm-1',
+      departmentId: dto.departmentId,
+      settlementAmount: 125,
+    }, 'owner-1');
+    expect(ledger.post).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({
+          partyId: 'net-profit-1',
+          entryType: 'debit',
+          amount: '125.00',
+        }),
+        expect.objectContaining({
+          partyId: 'farm-1',
+          entryType: 'credit',
+          amount: '125.00',
+        }),
+      ]),
+      expect.anything(),
+    );
+  });
+
   it('transfers between two negative parties and keeps notes/reference', async () => {
     ledger.getPartyDepartmentBalance.mockReset();
     ledger.getPartyDepartmentBalance.mockResolvedValueOnce('-22755458.00').mockResolvedValueOnce('-148821625.00');
@@ -357,7 +432,13 @@ describe('PartiesService party-to-party settlement', () => {
       save: jest.fn(async value => ({ id: 'negative-transfer', ...value })),
       findOneOrFail: jest.fn(async () => ({ id: 'negative-transfer' })),
     };
-    (dataSource.transaction as jest.Mock).mockImplementation(async callback => callback({ getRepository: () => settlementRepository }));
+    (dataSource.transaction as jest.Mock).mockImplementation(async callback => callback({
+      query: jest.fn().mockResolvedValue([
+        { id: dto.payablePartyId, name: 'Farm', linkedToDepartment: true },
+        { id: dto.receivablePartyId, name: 'Buyer', linkedToDepartment: true },
+      ]),
+      getRepository: () => settlementRepository,
+    }));
     await service.createPartySettlement({ ...dto, settlementAmount: 16307, reference: '50/8 x321', notes: 'Transfer note' }, 'admin-1');
     expect(settlementRepository.create).toHaveBeenCalledWith(expect.objectContaining({ reference: '50/8 x321', notes: 'Transfer note' }));
     expect(ledger.post).toHaveBeenCalledWith([
@@ -377,7 +458,13 @@ describe('PartiesService party-to-party settlement', () => {
       findOneOrFail: jest.fn(async () => ({ id: 'excess-settlement' })),
     };
     (dataSource.transaction as jest.Mock).mockImplementation(async callback =>
-      callback({ getRepository: () => settlementRepository }),
+      callback({
+        query: jest.fn().mockResolvedValue([
+          { id: dto.payablePartyId, name: 'Farm', linkedToDepartment: true },
+          { id: dto.receivablePartyId, name: 'Buyer', linkedToDepartment: true },
+        ]),
+        getRepository: () => settlementRepository,
+      }),
     );
     await service.createPartySettlement({ ...dto, settlementAmount: 300000 }, 'admin-1');
     const entries = (ledger.post as jest.Mock).mock.calls[0][0];
@@ -402,10 +489,12 @@ describe('PartiesService party-to-party settlement', () => {
       payableParty: { name: 'Farm' },
       receivableParty: { name: 'Buyer' },
     };
-    (dataSource.getRepository as unknown as jest.Mock).mockReturnValue({
-      findOne: jest.fn().mockResolvedValue(settlement),
-    });
-    const manager = { save: jest.fn().mockResolvedValue(settlement) };
+    const manager = {
+      getRepository: jest.fn().mockReturnValue({
+        findOne: jest.fn().mockResolvedValue(settlement),
+      }),
+      save: jest.fn().mockResolvedValue(settlement),
+    };
     (dataSource.transaction as unknown as jest.Mock).mockImplementation(
       async (callback: (value: EntityManager) => Promise<unknown>) =>
         callback(manager as unknown as EntityManager),

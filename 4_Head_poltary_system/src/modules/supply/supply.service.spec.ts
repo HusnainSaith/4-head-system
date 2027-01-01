@@ -27,7 +27,11 @@ describe('SupplyService', () => {
     sumActivePurchaseTotal: jest.fn().mockResolvedValue('900.00'),
     sumShrinkageExpenses: jest.fn().mockResolvedValue('0.00'),
   };
-  const ledger = { post: jest.fn(), sumByAccount: jest.fn() };
+  const ledger = {
+    post: jest.fn(),
+    sumByAccount: jest.fn(),
+    getDepartmentNetProfitAccountBalance: jest.fn().mockResolvedValue(undefined),
+  };
   const dataSource = {
     transaction: jest.fn((work: (entityManager: EntityManager) => unknown) =>
       work(manager),
@@ -49,6 +53,7 @@ describe('SupplyService', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    ledger.getDepartmentNetProfitAccountBalance.mockResolvedValue(undefined);
     Object.assign(service, {
       supplyDeptId: '00000000-0000-4000-8000-000000000001',
       shopDeptId: '00000000-0000-4000-8000-000000000002',
@@ -86,6 +91,21 @@ describe('SupplyService', () => {
       '2026-09-05',
     );
     expect(report.includingInternalTransfers.netProfit).toBe('27930.00');
+  });
+
+  it('shows the net profit account balance in the external-only report', async () => {
+    ledger.getDepartmentNetProfitAccountBalance.mockResolvedValue('-260400.00');
+    ledger.sumByAccount.mockResolvedValue('0.00');
+
+    const report = await service.getProfitLoss('2026-12-31', '2026-12-31');
+
+    expect(report.externalOnly.netProfit).toBe('-260400.00');
+    expect(report.includingInternalTransfers.netProfit).toBe('600.00');
+    expect(ledger.getDepartmentNetProfitAccountBalance).toHaveBeenCalledWith(
+      '00000000-0000-4000-8000-000000000001',
+      '2026-12-31',
+      '2026-12-31',
+    );
   });
 
   it('reverses the old stock movement before applying the updated sale quantity', async () => {

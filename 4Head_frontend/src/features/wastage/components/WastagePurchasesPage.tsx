@@ -62,6 +62,8 @@ import {
   useUpdatePurchaseMutation,
 } from "../wastageApi";
 import type { CreatePurchaseRequest, WastagePurchase } from "../types";
+import { getLastSavedForm, rememberLastSavedForm } from "@/lib/last-saved-form";
+const lastPurchaseKey = "wastage:purchase";
 
 const purchaseSchema = z
   .object({
@@ -187,7 +189,10 @@ export function WastagePurchasesPage() {
     {
       id: "outstanding",
       header: "Initial payable",
-      cell: (row) => formatPartyBalance(transactionPartyBalance('purchase', row.outstandingAmount)),
+      cell: (row) =>
+        formatPartyBalance(
+          transactionPartyBalance("purchase", row.outstandingAmount),
+        ),
       align: "right",
     },
     { id: "date", header: "Purchase date", cell: (row) => row.purchaseDate },
@@ -302,14 +307,18 @@ export function WastagePurchasesPage() {
         purchase={editing}
         parties={parties}
         loading={createState.isLoading || updateState.isLoading}
+        lastCreated={getLastSavedForm<CreatePurchaseRequest>(lastPurchaseKey)}
         onClose={closeForm}
-        onSubmit={async (body) => {
+        onSubmit={async (body, saveAndNew) => {
           try {
             if (editing)
               await updatePurchase({ id: editing.id, body }).unwrap();
-            else await createPurchase(body).unwrap();
+            else {
+              await createPurchase(body).unwrap();
+              rememberLastSavedForm(lastPurchaseKey, body);
+            }
             toast.success(editing ? "Purchase updated" : "Purchase recorded");
-            closeForm();
+            if (!saveAndNew || editing) closeForm();
           } catch (error) {
             toast.error(getApiErrorMessage(error));
           }
@@ -343,6 +352,7 @@ export function WastagePurchasesPage() {
 function PurchaseDialog({
   open,
   purchase,
+  lastCreated,
   parties,
   loading,
   onClose,
@@ -350,10 +360,14 @@ function PurchaseDialog({
 }: {
   open: boolean;
   purchase: WastagePurchase | null;
+  lastCreated?: CreatePurchaseRequest;
   parties: Array<{ id: string; name: string }>;
   loading: boolean;
   onClose: () => void;
-  onSubmit: (body: CreatePurchaseRequest) => Promise<void>;
+  onSubmit: (
+    body: CreatePurchaseRequest,
+    saveAndNew?: boolean,
+  ) => Promise<void>;
 }) {
   const {
     register,
@@ -389,17 +403,36 @@ function PurchaseDialog({
   useEffect(() => {
     if (open) {
       reset({
-        partyId: purchase?.partyId ?? "",
-        quantityKg: purchase ? Number(purchase.quantityKg) : 0,
-        ratePerKg: purchase ? Number(purchase.ratePerKg) : 0,
-        amountPaid: purchase ? Number(purchase.amountPaid) : 0,
-        paymentMethod: purchase?.paymentMethod ?? "cash",
-        purchaseDate: purchase?.purchaseDate ?? today(),
-        vehicleId: purchase?.vehicleId ?? "",
-        notes: purchase?.notes ?? "",
+        partyId: purchase?.partyId ?? lastCreated?.partyId ?? "",
+        quantityKg: purchase
+          ? Number(purchase.quantityKg)
+          : (lastCreated?.quantityKg ?? 0),
+        ratePerKg: purchase
+          ? Number(purchase.ratePerKg)
+          : (lastCreated?.ratePerKg ?? 0),
+        amountPaid: purchase
+          ? Number(purchase.amountPaid)
+          : (lastCreated?.amountPaid ?? 0),
+        paymentMethod:
+          purchase?.paymentMethod ?? lastCreated?.paymentMethod ?? "cash",
+        purchaseDate:
+          purchase?.purchaseDate ?? lastCreated?.purchaseDate ?? today(),
+        vehicleId: purchase?.vehicleId ?? lastCreated?.vehicleId ?? "",
+        notes: purchase?.notes ?? lastCreated?.notes ?? "",
       });
+      setAccountSelection(
+        purchase
+          ? {}
+          : {
+              cashAccountId: lastCreated?.cashAccountId,
+              bankAccountId: lastCreated?.bankAccountId,
+              bankTransactionMethod: lastCreated?.bankTransactionMethod,
+              chequeNumber: lastCreated?.chequeNumber,
+              appReference: lastCreated?.appReference,
+            },
+      );
     }
-  }, [open, purchase, reset]);
+  }, [lastCreated, open, purchase, reset]);
   const paymentMethod = useWatch({ control, name: "paymentMethod" });
   const partyId = useWatch({ control, name: "partyId" });
   const vehicleId = useWatch({ control, name: "vehicleId" });
@@ -546,6 +579,31 @@ function PurchaseDialog({
             <Button type="button" variant="outline" onClick={onClose}>
               Cancel
             </Button>
+            {!purchase ? (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={loading}
+                onClick={handleSubmit((values) =>
+                  onSubmit(
+                    {
+                      partyId: values.partyId || undefined,
+                      quantityKg: values.quantityKg,
+                      ratePerKg: values.ratePerKg,
+                      amountPaid: values.amountPaid,
+                      paymentMethod: values.paymentMethod,
+                      ...accountSelection,
+                      purchaseDate: values.purchaseDate,
+                      vehicleId: values.vehicleId || undefined,
+                      notes: values.notes || undefined,
+                    },
+                    true,
+                  ),
+                )}
+              >
+                Save and New
+              </Button>
+            ) : null}
             <Button type="submit" isLoading={loading}>
               Save
             </Button>
@@ -573,4 +631,7 @@ function Field({
     </div>
   );
 }
-import { formatPartyBalance, transactionPartyBalance } from '@/features/parties/party-balance';
+import {
+  formatPartyBalance,
+  transactionPartyBalance,
+} from "@/features/parties/party-balance";

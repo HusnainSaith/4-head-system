@@ -20,6 +20,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useCreatePartySettlementMutation } from "@/features/parties/partiesApi";
 import { useListPartiesQuery } from "@/features/parties/partiesApi";
 import { useListDepartmentsQuery } from "@/features/departments/departmentsApi";
+import { PartyType } from "@/features/parties/types";
 import { getApiErrorMessage } from "@/lib/api-error";
 import { toast } from "sonner";
 
@@ -90,11 +91,31 @@ export function PartySettlementDialog({
       skip: !effectiveDepartmentId,
     },
   );
+  const { data: netProfitPartiesData } = useListPartiesQuery(
+    effectiveDepartmentId
+      ? {
+          limit: 100,
+          departmentId: effectiveDepartmentId,
+          type: PartyType.DEPARTMENT_NET_PROFIT,
+        }
+      : undefined,
+    { skip: !effectiveDepartmentId },
+  );
 
   const [createSettlement, { isLoading: isCreating }] =
     useCreatePartySettlementMutation();
 
-  const parties = partiesData?.data?.items || [];
+  const parties = [
+    ...(partiesData?.data?.items ?? []),
+    ...(netProfitPartiesData?.data?.items ?? []),
+  ].filter(
+    (party, index, all) =>
+      all.findIndex((candidate) => candidate.id === party.id) === index,
+  );
+  const partyLabel = (party: (typeof parties)[number]) =>
+    party.partyType === PartyType.DEPARTMENT_NET_PROFIT
+      ? `${party.name} (Net Profit account)`
+      : party.name;
   const payableParties = parties;
   const receivableParties = parties;
   const searchTerm = partySearch.trim().toLowerCase();
@@ -120,8 +141,7 @@ export function PartySettlementDialog({
     Number(settlementAmount) - payableBalance,
   );
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmit = async (saveAndNew = false) => {
     setError("");
 
     if (!payablePartyId || !receivablePartyId) {
@@ -157,25 +177,16 @@ export function PartySettlementDialog({
       }).unwrap();
 
       toast.success("Party settlement created");
-      onOpenChange(false);
-      resetForm();
+      if (saveAndNew) {
+        setError("");
+      } else {
+        onOpenChange(false);
+      }
     } catch (err: unknown) {
       const message = getApiErrorMessage(err);
       setError(message);
       toast.error(message);
     }
-  };
-
-  const resetForm = () => {
-    setPayablePartyId("");
-    setPartySearch("");
-    setReceivablePartyId("");
-    setSettlementAmount("");
-    setSettlementDate(new Date().toISOString().split("T")[0]);
-    setReference("");
-    setNotes("");
-    setError("");
-    setSelectedDepartmentId(resolvedDepartmentId ?? "");
   };
 
   return (
@@ -186,11 +197,19 @@ export function PartySettlementDialog({
           <DialogDescription>
             Transfer a balance from one party to another without involving cash
             or bank accounts. Positive balances are payable to the party;
-            negative balances are receivable from the party.
+            negative balances are receivable from the party. Select a Net Profit
+            account first to transfer money out of it, or second to transfer
+            money into it.
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void handleSubmit();
+          }}
+          className="space-y-4"
+        >
           {error && (
             <div className="rounded border border-red-200 bg-red-50 p-3 text-sm text-red-700">
               {error}
@@ -260,7 +279,7 @@ export function PartySettlementDialog({
               <SelectTrigger id="payable-party">
                 <SelectValue placeholder="Select payable party">
                   {payableParty
-                    ? `${payableParty.name} (Balance: ${formatBalance(payableBalance)})`
+                    ? `${partyLabel(payableParty)} (Balance: ${formatBalance(payableBalance)})`
                     : undefined}
                 </SelectValue>
               </SelectTrigger>
@@ -268,7 +287,7 @@ export function PartySettlementDialog({
                 {matchingPayableParties.length > 0 ? (
                   matchingPayableParties.map((party) => (
                     <SelectItem key={party.id} value={party.id}>
-                      {party.name} (Balance:{" "}
+                      {partyLabel(party)} (Balance:{" "}
                       {formatBalance(Number(party.currentBalance))})
                     </SelectItem>
                   ))
@@ -295,7 +314,7 @@ export function PartySettlementDialog({
               <SelectTrigger id="receivable-party">
                 <SelectValue placeholder="Select receivable party">
                   {receivableParty
-                    ? `${receivableParty.name} (Balance: ${formatBalance(receivableBalance)})`
+                    ? `${partyLabel(receivableParty)} (Balance: ${formatBalance(receivableBalance)})`
                     : undefined}
                 </SelectValue>
               </SelectTrigger>
@@ -303,7 +322,7 @@ export function PartySettlementDialog({
                 {matchingReceivableParties.length > 0 ? (
                   matchingReceivableParties.map((party) => (
                     <SelectItem key={party.id} value={party.id}>
-                      {party.name} (Balance:{" "}
+                      {partyLabel(party)} (Balance:{" "}
                       {formatBalance(Number(party.currentBalance))})
                     </SelectItem>
                   ))
@@ -409,6 +428,16 @@ export function PartySettlementDialog({
               onClick={() => changeOpen(false)}
             >
               Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={
+                isCreating || !effectiveDepartmentId || isLoadingParties
+              }
+              onClick={() => void handleSubmit(true)}
+            >
+              Save and New
             </Button>
             <Button
               type="submit"

@@ -27,6 +27,7 @@ async function startup(existing, missingEntry = false) {
       if (name === 'electron') return { app };
       if (name === 'node:fs') return fileSystem;
       if (name === './zoom-shortcuts.cjs') return { registerZoomShortcuts() {} };
+      if (name === './printing.cjs') return { registerPrinting() {} };
       if (name === 'node:child_process') return { fork: (_entry, _args, options) => { calls.env = options.env; return { stdout: { on() {} }, stderr: { on() {} } }; } };
       return require(name);
     },

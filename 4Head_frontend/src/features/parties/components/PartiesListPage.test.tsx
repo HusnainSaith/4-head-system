@@ -175,6 +175,29 @@ describe("PartiesListPage", () => {
     expect(screen.getByText("Beta Broker")).toBeInTheDocument();
   });
 
+  it("shows the department Net Profit account as a read-only party with a statement", () => {
+    mockUseListPartiesQuery().mockReturnValue({
+      data: paginatedResponse([
+        makeParty({
+          id: "net-profit",
+          name: "Supply Net Profit",
+          partyType: PartyType.DEPARTMENT_NET_PROFIT,
+          currentBalance: "-260400.00",
+          linkedDepartmentId: "department-supply",
+        }),
+      ]),
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    } as ReturnType<typeof partiesApiModule.useListPartiesQuery>);
+
+    renderPage();
+
+    expect(screen.getByText("Supply Net Profit")).toBeInTheDocument();
+    expect(screen.getByText("Department net profit")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^edit$/i })).toBeNull();
+  });
+
   it("labels negative receivables and positive payables consistently", () => {
     mockUseListPartiesQuery().mockReturnValue({
       data: paginatedResponse([

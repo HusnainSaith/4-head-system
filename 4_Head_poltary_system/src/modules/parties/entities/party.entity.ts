@@ -19,6 +19,11 @@ import { User } from '../../users/entities/user.entity';
   where:
     "user_id IS NOT NULL AND party_type = 'employee' AND deleted_at IS NULL",
 })
+@Index('parties_department_net_profit_unique', ['linkedDepartmentId'], {
+  unique: true,
+  where:
+    "linked_department_id IS NOT NULL AND party_type = 'department_net_profit' AND deleted_at IS NULL",
+})
 export class Party extends AuditBaseEntity {
   @PrimaryGeneratedColumn('uuid')
   id: string;

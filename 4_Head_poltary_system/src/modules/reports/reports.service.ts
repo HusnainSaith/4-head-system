@@ -226,8 +226,25 @@ export class ReportsService {
     };
   }
 
-  async getDepartmentProfitLoss(from?: string, to?: string) {
-    return this.reportsRepo.getDepartmentProfitLoss(
+  async getDepartmentProfitLoss(
+    from?: string,
+    to?: string,
+    departmentId?: string,
+  ) {
+    const start = this.normalizeDate(from, new Date('1970-01-01'));
+    const end = this.normalizeEndDate(to);
+    return departmentId
+      ? this.reportsRepo.getDepartmentProfitLoss(start, end, false, departmentId)
+      : this.reportsRepo.getDepartmentProfitLoss(start, end);
+  }
+
+  async getDepartmentNetProfitByDay(
+    departmentId: string,
+    from?: string,
+    to?: string,
+  ) {
+    return this.reportsRepo.getDepartmentNetProfitByDay(
+      departmentId,
       this.normalizeDate(from, new Date('1970-01-01')),
       this.normalizeEndDate(to),
     );

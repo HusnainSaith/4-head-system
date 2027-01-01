@@ -113,6 +113,10 @@ export class PartiesService {
 
   async create(dto: CreatePartyDto) {
     const { openingBalance, departmentIds, ...rest } = dto;
+    if (rest.partyType === PartyTypeEnum.DEPARTMENT_NET_PROFIT)
+      throw new BadRequestException(
+        'Department net profit accounts are created by the system',
+      );
     const linkedUser = rest.userId
       ? await this.resolvePartyUser(rest.userId, rest.partyType)
       : undefined;
@@ -262,6 +266,10 @@ export class PartiesService {
 
   async update(id: string, dto: UpdatePartyDto) {
     const existing = (await this.findById(id)).data;
+    if (existing.partyType === PartyTypeEnum.DEPARTMENT_NET_PROFIT)
+      throw new BadRequestException(
+        'Department net profit accounts cannot be edited as ordinary parties',
+      );
     if (dto.userId) {
       const user = await this.resolvePartyUser(
         dto.userId,
@@ -411,7 +419,11 @@ export class PartiesService {
   }
 
   async remove(id: string) {
-    await this.findById(id);
+    const { data: party } = await this.findById(id);
+    if (party.partyType === PartyTypeEnum.DEPARTMENT_NET_PROFIT)
+      throw new BadRequestException(
+        'Department net profit accounts cannot be deleted',
+      );
     await this.partiesRepository.update(id, { deletedAt: new Date() });
     return {
       success: true,
@@ -482,7 +494,11 @@ export class PartiesService {
   }
 
   async adjustBalance(id: string, dto: AdjustPartyBalanceDto, actorId: string) {
-    await this.findById(id);
+    const { data: party } = await this.findById(id);
+    if (party.partyType === PartyTypeEnum.DEPARTMENT_NET_PROFIT)
+      throw new BadRequestException(
+        'Use a party settlement to transfer funds to or from a net profit account',
+      );
     const entryDate = dto.date ? new Date(dto.date) : new Date();
     const adjustmentId = await this.dataSource
       .query(`SELECT gen_random_uuid() AS id`)
@@ -539,6 +555,10 @@ export class PartiesService {
   ) {
     const partyResponse = await this.findById(id);
     const party = partyResponse.data;
+    if (party.partyType === PartyTypeEnum.DEPARTMENT_NET_PROFIT)
+      throw new BadRequestException(
+        'Net profit accounts can only be changed through party settlements',
+      );
     const departmentId =
       dto.departmentId ?? party.primaryDepartmentId ?? party.linkedDepartmentId;
     if (!departmentId) {
@@ -725,6 +745,10 @@ export class PartiesService {
     actorId?: string,
   ) {
     const { data: party } = await this.findById(partyId);
+    if (party.partyType === PartyTypeEnum.DEPARTMENT_NET_PROFIT)
+      throw new BadRequestException(
+        'Net profit accounts can only be changed through party settlements',
+      );
     if (party.partyType === PartyTypeEnum.INTERNAL_DEPARTMENT)
       throw new BadRequestException(
         'Internal department payments cannot be edited here',
@@ -843,6 +867,10 @@ export class PartiesService {
   async deletePayment(partyId: string, paymentId: string, _actorId?: string) {
     const partyResponse = await this.findById(partyId);
     const party = partyResponse.data;
+    if (party.partyType === PartyTypeEnum.DEPARTMENT_NET_PROFIT)
+      throw new BadRequestException(
+        'Net profit accounts can only be changed through party settlements',
+      );
     if (party.partyType === PartyTypeEnum.INTERNAL_DEPARTMENT)
       throw new BadRequestException(
         'Internal department payments cannot be deleted here',
@@ -872,11 +900,11 @@ export class PartiesService {
   private async lockEmployeeParty(manager: EntityManager, party: Party) {
     if (party.partyType === PartyTypeEnum.EMPLOYEE) {
       await manager.getRepository(Employee).findOne({ where: { partyId: party.id }, lock: { mode: "pessimistic_write" } });
-      await manager.getRepository(Party).findOne({
-        where: { id: party.id },
-        lock: { mode: 'pessimistic_write' },
-      });
     }
+    if (typeof manager.query === 'function')
+      await manager.query('SELECT id FROM parties WHERE id = $1 FOR UPDATE', [
+        party.id,
+      ]);
   }
 
   private async mirrorInternalDepartmentPayment(
@@ -1065,37 +1093,59 @@ export class PartiesService {
         'Payable party and receivable party must be different',
       );
     }
-
-    const [payablePartyResponse, receivablePartyResponse] = await Promise.all([
-      this.findById(dto.payablePartyId),
-      this.findById(dto.receivablePartyId),
-    ]);
-
-    const payableParty = payablePartyResponse.data;
-    const receivableParty = receivablePartyResponse.data;
-
-    const payableBalance = await this.ledgerService.getPartyDepartmentBalance(
-      dto.payablePartyId,
-      dto.departmentId,
-    );
-    const receivableBalance =
-      await this.ledgerService.getPartyDepartmentBalance(
-        dto.receivablePartyId,
-        dto.departmentId,
-      );
-
-    const payableBalanceNum = Number(payableBalance ?? '0');
-    const receivableBalanceNum = Number(receivableBalance ?? '0');
-
     if (!Number.isFinite(dto.settlementAmount) || dto.settlementAmount <= 0) {
       throw new BadRequestException('Settlement amount must be greater than 0');
     }
 
     const settlement = await this.dataSource.transaction(async (manager) => {
+      // Lock both parties in a stable order before reading their balances.
+      // Other settlement and payment operations can then serialize against them.
+      const parties: Array<{
+        id: string;
+        name: string;
+        linkedToDepartment: boolean;
+      }> = await manager.query(
+        `SELECT p.id, p.name,
+                (p.primary_department_id = $2::uuid
+                 OR p.linked_department_id = $2::uuid
+                 OR EXISTS (
+                   SELECT 1 FROM party_departments pd
+                    WHERE pd.party_id = p.id AND pd.department_id = $2::uuid
+                 )) AS "linkedToDepartment"
+           FROM parties p
+          WHERE p.id = ANY($1::uuid[]) AND p.deleted_at IS NULL
+          ORDER BY p.id
+          FOR UPDATE OF p`,
+        [[dto.payablePartyId, dto.receivablePartyId], dto.departmentId],
+      );
+      if (parties.length !== 2)
+        throw new NotFoundException('One or both settlement parties were not found');
+      if (parties.some((party) => !party.linkedToDepartment))
+        throw new BadRequestException(
+          'Both settlement parties must be linked to the selected department',
+        );
+
+      const payableParty = parties.find(
+        (party) => party.id === dto.payablePartyId,
+      )!;
+      const receivableParty = parties.find(
+        (party) => party.id === dto.receivablePartyId,
+      )!;
+      const payableBalance = await this.ledgerService.getPartyDepartmentBalance(
+        dto.payablePartyId,
+        dto.departmentId,
+        manager,
+      );
+      const receivableBalance =
+        await this.ledgerService.getPartyDepartmentBalance(
+          dto.receivablePartyId,
+          dto.departmentId,
+          manager,
+        );
+
       const settlementRepo = manager.getRepository(PartySettlement);
-      const settlementDate = dto.settlementDate
-        ? new Date(dto.settlementDate).toISOString().split('T')[0]
-        : new Date().toISOString().split('T')[0];
+      const settlementDate =
+        dto.settlementDate ?? new Date().toISOString().slice(0, 10);
 
       const saved = await settlementRepo.save(
         settlementRepo.create({
@@ -1123,13 +1173,13 @@ export class PartiesService {
           ...settlementEntries(
             { ...base, description: 'Settlement with ' + receivableParty.name },
             dto.payablePartyId,
-            payableBalanceNum,
+            Number(payableBalance ?? '0'),
             -dto.settlementAmount,
           ),
           ...settlementEntries(
             { ...base, description: 'Settlement with ' + payableParty.name },
             dto.receivablePartyId,
-            receivableBalanceNum,
+            Number(receivableBalance ?? '0'),
             dto.settlementAmount,
           ),
         ],
@@ -1157,22 +1207,14 @@ export class PartiesService {
     reversalReason: string,
     actorId: string,
   ) {
-    const settlement = await this.dataSource
-      .getRepository(PartySettlement)
-      .findOne({
+    const settlement = await this.dataSource.transaction(async (manager) => {
+      const locked = await manager.getRepository(PartySettlement).findOne({
         where: { id: settlementId },
-        relations: ['payableParty', 'receivableParty'],
+        lock: { mode: 'pessimistic_write' },
       });
-
-    if (!settlement) {
-      throw new NotFoundException('Settlement not found');
-    }
-
-    if (settlement.status === 'reversed') {
-      throw new BadRequestException('Settlement is already reversed');
-    }
-
-    await this.dataSource.transaction(async (manager) => {
+      if (!locked) throw new NotFoundException('Settlement not found');
+      if (locked.status !== 'active')
+        throw new BadRequestException('Settlement is already reversed');
       await this.ledgerService.reverseSource(
         'party_adjustment',
         settlementId,
@@ -1180,11 +1222,11 @@ export class PartiesService {
         manager,
       );
 
-      settlement.status = 'reversed';
-      settlement.reversedAt = new Date();
-      settlement.reversedBy = actorId;
-      settlement.reversalReason = reversalReason;
-      await manager.save(PartySettlement, settlement);
+      locked.status = 'reversed';
+      locked.reversedAt = new Date();
+      locked.reversedBy = actorId;
+      locked.reversalReason = reversalReason;
+      return manager.save(PartySettlement, locked);
     });
 
     return {
@@ -1214,34 +1256,38 @@ export class PartiesService {
     dto: UpdatePartySettlementDto,
     actorId: string,
   ) {
-    const settlement = await this.dataSource
-      .getRepository(PartySettlement)
-      .findOne({
-        where: { id: settlementId },
-        relations: ['payableParty', 'receivableParty', 'department'],
-      });
-    if (!settlement) throw new NotFoundException('Settlement not found');
-    if (settlement.status !== 'active') {
-      throw new BadRequestException('Only active settlements can be edited');
-    }
-
-    const oldAmount = Number(settlement.settlementAmount);
-    const newAmount = dto.settlementAmount ?? oldAmount;
-    const delta = Math.round((newAmount - oldAmount) * 100) / 100;
-
     const updated = await this.dataSource.transaction(async (manager) => {
+      const settlement = await manager
+        .getRepository(PartySettlement)
+        .findOne({
+          where: { id: settlementId },
+          lock: { mode: 'pessimistic_write' },
+        });
+      if (!settlement) throw new NotFoundException('Settlement not found');
+      if (settlement.status !== 'active')
+        throw new BadRequestException('Only active settlements can be edited');
+
+      const oldAmount = Number(settlement.settlementAmount);
+      const newAmount = dto.settlementAmount ?? oldAmount;
+      const delta = Math.round((newAmount - oldAmount) * 100) / 100;
       const entryDate = new Date(
         dto.settlementDate ?? settlement.settlementDate,
       );
       if (delta !== 0) {
+        await manager.query(
+          'SELECT id FROM parties WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE',
+          [[settlement.payablePartyId, settlement.receivablePartyId]],
+        );
         const [payableBalance, receivableBalance] = await Promise.all([
           this.ledgerService.getPartyDepartmentBalance(
             settlement.payablePartyId,
             settlement.departmentId,
+            manager,
           ),
           this.ledgerService.getPartyDepartmentBalance(
             settlement.receivablePartyId,
             settlement.departmentId,
+            manager,
           ),
         ]);
         const base = {
@@ -1303,18 +1349,14 @@ export class PartiesService {
     reason: string,
     actorId: string,
   ) {
-    const settlement = await this.dataSource
-      .getRepository(PartySettlement)
-      .findOne({
-        where: { id: settlementId },
-        relations: ['payableParty', 'receivableParty', 'department'],
-      });
-    if (!settlement) throw new NotFoundException('Settlement not found');
-    if (settlement.status !== 'active') {
-      throw new BadRequestException('Only active settlements can be deleted');
-    }
-
     await this.dataSource.transaction(async (manager) => {
+      const settlement = await manager.getRepository(PartySettlement).findOne({
+        where: { id: settlementId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!settlement) throw new NotFoundException('Settlement not found');
+      if (settlement.status !== 'active')
+        throw new BadRequestException('Only active settlements can be deleted');
       await this.ledgerService.reverseSource(
         'party_adjustment',
         settlement.id,

@@ -48,6 +48,7 @@ import { DepartmentBalancesPanel } from "@/features/parties/components/Departmen
 import { DepartmentVehicleSelect } from "@/features/vehicles/components/DepartmentVehicleSelect";
 import { InvoiceButton } from "@/features/invoices/components/InvoiceButton";
 import { getApiErrorMessage } from "@/lib/api-error";
+import { getLastSavedForm, rememberLastSavedForm } from "@/lib/last-saved-form";
 import { DepartmentCode, Role } from "@/types/enums";
 import type {
   CreatePurchaseRequest,
@@ -92,6 +93,7 @@ export function SupplyTransactionsPage({
   const departmentCode = shop
     ? DepartmentCode.FRESH_CHICKEN_SHOP
     : DepartmentCode.SUPPLY;
+  const lastFormKey = `transaction:${departmentCode}:${kind}`;
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [from, setFrom] = useState("");
@@ -199,7 +201,10 @@ export function SupplyTransactionsPage({
     {
       id: "outstanding",
       header: kind === "purchase" ? "Initial payable" : "Initial receivable",
-      cell: (row) => formatPartyBalance(transactionPartyBalance(kind, row.outstandingAmount)),
+      cell: (row) =>
+        formatPartyBalance(
+          transactionPartyBalance(kind, row.outstandingAmount),
+        ),
       align: "right",
     },
     {
@@ -369,23 +374,27 @@ export function SupplyTransactionsPage({
         kind={kind}
         open={open}
         available={stock.data?.data.quantityKg}
+        lastCreated={getLastSavedForm<
+          CreatePurchaseRequest | CreateSaleRequest
+        >(lastFormKey)}
         loading={
           purchaseState.isLoading ||
           shopPurchaseState.isLoading ||
           saleState.isLoading
         }
         onClose={() => setOpen(false)}
-        onSubmit={async (body) => {
+        onSubmit={async (body, saveAndNew) => {
           try {
             if (kind === "purchase")
               await (shop ? createShopPurchase : createPurchase)(
                 body as CreatePurchaseRequest,
               ).unwrap();
             else await createSale(body as CreateSaleRequest).unwrap();
+            rememberLastSavedForm(lastFormKey, body);
             toast.success(
               `${kind === "purchase" ? "Purchase" : "Sale"} recorded`,
             );
-            setOpen(false);
+            if (!saveAndNew) setOpen(false);
           } catch (error) {
             toast.error(getApiErrorMessage(error));
           }
@@ -427,6 +436,7 @@ function TransactionDialog({
   kind,
   open,
   available,
+  lastCreated,
   loading,
   onClose,
   onSubmit,
@@ -435,9 +445,13 @@ function TransactionDialog({
   departmentCode: DepartmentCode;
   open: boolean;
   available?: string;
+  lastCreated?: CreatePurchaseRequest | CreateSaleRequest;
   loading: boolean;
   onClose: () => void;
-  onSubmit: (body: CreatePurchaseRequest | CreateSaleRequest) => Promise<void>;
+  onSubmit: (
+    body: CreatePurchaseRequest | CreateSaleRequest,
+    saveAndNew?: boolean,
+  ) => Promise<void>;
 }) {
   const role = useSelector(selectUserRole);
   const isAdmin = role === Role.OWNER || role === Role.ACCOUNTANT;
@@ -460,19 +474,36 @@ function TransactionDialog({
     },
     { skip: !open || !supplyDeptId },
   );
-  const [partyId, setPartyId] = useState("");
-  const [quantity, setQuantity] = useState("");
-  const [rate, setRate] = useState("");
-  const [method, setMethod] = useState<SupplyPaymentMethod>("cash");
-  const [payment, setPayment] = useState("0");
-  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
-  const [vehicleId, setVehicleId] = useState("");
-  const [notes, setNotes] = useState("");
+  const lastPurchase =
+    lastCreated && "purchaseDate" in lastCreated ? lastCreated : undefined;
+  const lastSale =
+    lastCreated && "saleDate" in lastCreated ? lastCreated : undefined;
+  const [partyId, setPartyId] = useState(lastCreated?.partyId ?? "");
+  const [quantity, setQuantity] = useState(
+    lastCreated?.quantityKg.toString() ?? "",
+  );
+  const [rate, setRate] = useState(lastCreated?.ratePerKg.toString() ?? "");
+  const [method, setMethod] = useState<SupplyPaymentMethod>(
+    lastCreated?.paymentMethod ?? "cash",
+  );
+  const [payment, setPayment] = useState(
+    (lastPurchase?.amountPaid ?? lastSale?.amountReceived)?.toString() ?? "0",
+  );
+  const [date, setDate] = useState(
+    lastPurchase?.purchaseDate ??
+      lastSale?.saleDate ??
+      new Date().toISOString().slice(0, 10),
+  );
+  const [vehicleId, setVehicleId] = useState(lastCreated?.vehicleId ?? "");
+  const [notes, setNotes] = useState(lastCreated?.notes ?? "");
   const [error, setError] = useState("");
   const [accountSelection, setAccountSelection] =
-    useState<PaymentAccountSelection>({});
+    useState<PaymentAccountSelection>(lastCreated ?? {});
   const preview = Number(quantity) * Number(rate);
-  const submit = (event: React.FormEvent) => {
+  const submit = (
+    event: { preventDefault: () => void },
+    saveAndNew = false,
+  ) => {
     event.preventDefault();
     const parsed = schema.safeParse({
       partyId,
@@ -522,6 +553,7 @@ function TransactionDialog({
             amountReceived: parsed.data.paymentAmount,
             saleDate: date,
           },
+      saveAndNew,
     );
   };
   return (
@@ -540,7 +572,10 @@ function TransactionDialog({
               : "The displayed total is a preview; the backend stores the authoritative total."}
           </DialogDescription>
         </DialogHeader>
-        <form className="grid gap-4 sm:grid-cols-2" onSubmit={submit}>
+        <form
+          className="grid gap-4 sm:grid-cols-2"
+          onSubmit={(event) => submit(event)}
+        >
           {error ? (
             <p className="text-sm text-destructive sm:col-span-2">{error}</p>
           ) : null}
@@ -677,6 +712,14 @@ function TransactionDialog({
             <Button type="button" variant="outline" onClick={onClose}>
               Cancel
             </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={loading}
+              onClick={(event) => submit(event, true)}
+            >
+              Save and New
+            </Button>
             <Button type="submit" isLoading={loading}>
               Save
             </Button>
@@ -686,4 +729,7 @@ function TransactionDialog({
     </Dialog>
   );
 }
-import { formatPartyBalance, transactionPartyBalance } from '@/features/parties/party-balance';
+import {
+  formatPartyBalance,
+  transactionPartyBalance,
+} from "@/features/parties/party-balance";

@@ -13,6 +13,7 @@ export enum PartyType {
   INVESTOR = "investor",
   PARTNER = "partner",
   EMPLOYEE = "employee",
+  DEPARTMENT_NET_PROFIT = "department_net_profit",
 }
 
 export interface PartyDepartment {
@@ -89,7 +90,8 @@ export type LedgerSourceType =
   | "investor_capital"
   | "investor_profit"
   | "zakat_fund"
-  | "party_adjustment";
+  | "party_adjustment"
+  | "calculated_net_profit";
 
 export interface PartyStatementEntry {
   paymentAmount?: string;
@@ -134,6 +136,10 @@ export interface DepartmentPartyBalance {
   partyType: string;
   /** Positive means payable; negative means receivable. */
   balance: string;
+  /** Current all-time P&L amount for the department net profit account. */
+  netProfit?: string;
+  /** Net party settlements posted to the department net profit account. */
+  settlementAdjustment?: string;
 }
 
 export interface DepartmentBalances {

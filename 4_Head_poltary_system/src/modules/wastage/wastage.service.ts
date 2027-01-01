@@ -450,13 +450,19 @@ export class WastageService implements OnModuleInit {
       this.inventoryService.sumWriteoffQuantity(this.wastageDeptId, fromDate, toDate),
     ]);
 
+    const accountNetProfit =
+      await this.ledgerService.getDepartmentNetProfitAccountBalance(
+        this.wastageDeptId,
+        from,
+        to,
+      );
     return {
       revenue,
       cogs,
       grossProfit,
       operatingExpenses,
       payrollExpenses,
-      netProfit,
+      netProfit: accountNetProfit ?? netProfit,
       purchaseQuantityKg,
       saleQuantityKg,
       shrinkageKg,

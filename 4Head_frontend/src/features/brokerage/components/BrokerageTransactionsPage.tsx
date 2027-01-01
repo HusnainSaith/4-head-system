@@ -411,7 +411,9 @@ export function BrokerageTransactionsPage({ kind }: { kind: Kind }) {
         kind={kind}
         open={open}
         editingRecord={editingRecord}
-        lastCreated={formCacheKey ? lastCreatedForms.get(formCacheKey) : undefined}
+        lastCreated={
+          formCacheKey ? lastCreatedForms.get(formCacheKey) : undefined
+        }
         loading={
           purchaseState.isLoading ||
           saleState.isLoading ||
@@ -422,7 +424,7 @@ export function BrokerageTransactionsPage({ kind }: { kind: Kind }) {
           setOpen(false);
           setEditingRecord(null);
         }}
-        onSubmit={async (values) => {
+        onSubmit={async (values, saveAndNew) => {
           try {
             if (editingRecord) {
               // Edit mode
@@ -493,8 +495,10 @@ export function BrokerageTransactionsPage({ kind }: { kind: Kind }) {
                 `${kind === "purchase" ? "Purchase" : "Sale"} recorded`,
               );
             }
-            setOpen(false);
-            setEditingRecord(null);
+            if (!saveAndNew || editingRecord) {
+              setOpen(false);
+              setEditingRecord(null);
+            }
           } catch (error) {
             toast.error(getApiErrorMessage(error));
           }
@@ -565,7 +569,7 @@ function TransactionDialog({
   lastCreated?: FormValues;
   loading: boolean;
   onClose: () => void;
-  onSubmit: (values: FormValues) => Promise<void>;
+  onSubmit: (values: FormValues, saveAndNew?: boolean) => Promise<void>;
 }) {
   const [partySearch, setPartySearch] = useState("");
   const [partyId, setPartyId] = useState("");
@@ -656,12 +660,17 @@ function TransactionDialog({
   );
   const shopOwnerPartiesQuery = useDepartmentParties(
     DepartmentCode.BROKERAGE,
-    { type: PartyType.SHOP_OWNER, search: partySearch.trim() || undefined, limit: 100 },
+    {
+      type: PartyType.SHOP_OWNER,
+      search: partySearch.trim() || undefined,
+      limit: 100,
+    },
     { skip: !open || kind !== "sale" },
   );
-  const allowedPartyTypes = kind === "purchase"
-    ? [PartyType.FARM, PartyType.BROKER]
-    : [PartyType.CUSTOMER, PartyType.SHOP_OWNER, PartyType.BROKER];
+  const allowedPartyTypes =
+    kind === "purchase"
+      ? [PartyType.FARM, PartyType.BROKER]
+      : [PartyType.CUSTOMER, PartyType.SHOP_OWNER, PartyType.BROKER];
   const parties = [
     ...(primaryPartiesQuery.data?.data?.items ?? []),
     ...(brokerPartiesQuery.data?.data?.items ?? []),
@@ -671,16 +680,22 @@ function TransactionDialog({
       allowedPartyTypes.includes(party.partyType) &&
       allParties.findIndex((candidate) => candidate.id === party.id) === index,
   );
-  const selectedPartyName = parties.find((party) => party.id === partyId)?.name
-    ?? (editingRecord?.partyId === partyId ? editingRecord?.party?.name : undefined)
-    ?? (lastCreated?.partyId === partyId ? lastCreated?.partyName : undefined);
+  const selectedPartyName =
+    parties.find((party) => party.id === partyId)?.name ??
+    (editingRecord?.partyId === partyId
+      ? editingRecord?.party?.name
+      : undefined) ??
+    (lastCreated?.partyId === partyId ? lastCreated?.partyName : undefined);
 
   const handleClose = () => {
     setFormError("");
     onClose();
   };
 
-  const handleSubmit = (event: React.FormEvent) => {
+  const handleSubmit = (
+    event: { preventDefault: () => void },
+    saveAndNew = false,
+  ) => {
     event.preventDefault();
     setFormError("");
     const q = Number(quantity);
@@ -721,19 +736,25 @@ function TransactionDialog({
       setFormError("Date is required.");
       return;
     }
-    void onSubmit({
-      partyName: selectedPartyName,
-      partyId: partyId || undefined,
-      destinationType: kind === "sale" ? destinationType : undefined,
-      quantityKg: q,
-      ratePerKg: r,
-      paymentAmount: kind === "purchase" && paymentMethod === "credit" ? 0 : enteredPayment,
-      paymentMethod,
-      accountSelection,
-      date,
-      vehicleId: vehicleId || undefined,
-      description: description || undefined,
-    });
+    void onSubmit(
+      {
+        partyName: selectedPartyName,
+        partyId: partyId || undefined,
+        destinationType: kind === "sale" ? destinationType : undefined,
+        quantityKg: q,
+        ratePerKg: r,
+        paymentAmount:
+          kind === "purchase" && paymentMethod === "credit"
+            ? 0
+            : enteredPayment,
+        paymentMethod,
+        accountSelection,
+        date,
+        vehicleId: vehicleId || undefined,
+        description: description || undefined,
+      },
+      saveAndNew,
+    );
   };
 
   const partyLabel =
@@ -761,7 +782,7 @@ function TransactionDialog({
                 : "Record a new brokerage sale to a customer or broker."}
           </DialogDescription>
         </DialogHeader>
-        <form className="space-y-4" onSubmit={handleSubmit}>
+        <form className="space-y-4" onSubmit={(event) => handleSubmit(event)}>
           {formError ? (
             <Alert variant="destructive">
               <AlertDescription>{formError}</AlertDescription>
@@ -784,7 +805,9 @@ function TransactionDialog({
                 <SelectTrigger id={`${kind}-party`}>
                   <SelectValue
                     placeholder={`Select ${partyLabel.toLowerCase()}`}
-                  >{selectedPartyName}</SelectValue>
+                  >
+                    {selectedPartyName}
+                  </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="none">— None —</SelectItem>
@@ -840,7 +863,8 @@ function TransactionDialog({
               value={paymentMethod}
               onValueChange={(v) => {
                 setPaymentMethod(v as BrokeragePaymentMethod);
-                if (kind === "purchase" && v === "credit") setPaymentAmount("0");
+                if (kind === "purchase" && v === "credit")
+                  setPaymentAmount("0");
                 setAccountSelection({});
               }}
             >
@@ -919,6 +943,16 @@ function TransactionDialog({
             <Button type="button" variant="outline" onClick={handleClose}>
               Cancel
             </Button>
+            {!editingRecord ? (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={loading}
+                onClick={(event) => handleSubmit(event, true)}
+              >
+                Save and New
+              </Button>
+            ) : null}
             <Button type="submit" isLoading={loading}>
               {editingRecord ? "Update" : "Save"}
             </Button>

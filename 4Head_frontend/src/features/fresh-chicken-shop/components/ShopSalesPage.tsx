@@ -59,6 +59,8 @@ import {
   useListShopSalesQuery,
 } from "../shopApi";
 import type { CreateSaleRequest, ShopSale } from "../types";
+import { getLastSavedForm, rememberLastSavedForm } from "@/lib/last-saved-form";
+const lastShopSaleKey = "fresh-chicken-shop:sale";
 
 const money = new Intl.NumberFormat("en-PK", {
   style: "currency",
@@ -126,7 +128,8 @@ const columns: DataTableColumn<ShopSale>[] = [
   {
     id: "outstanding",
     header: "Initial receivable",
-    cell: (r) => formatPartyBalance(transactionPartyBalance('sale', r.outstandingAmount)),
+    cell: (r) =>
+      formatPartyBalance(transactionPartyBalance("sale", r.outstandingAmount)),
     align: "right",
   },
   {
@@ -234,14 +237,16 @@ export function ShopSalesPage() {
         wac={stock.data?.data.dressed.wac}
         departmentId={stock.data?.data.dressed.departmentId}
         loading={createState.isLoading}
+        lastCreated={getLastSavedForm<CreateSaleRequest>(lastShopSaleKey)}
         onClose={() => {
           setOpen(false);
         }}
-        onSubmit={async (body) => {
+        onSubmit={async (body, saveAndNew) => {
           try {
             await createSale(body).unwrap();
+            rememberLastSavedForm(lastShopSaleKey, body);
             toast.success("Sale recorded");
-            setOpen(false);
+            if (!saveAndNew) setOpen(false);
           } catch (e) {
             toast.error(getApiErrorMessage(e));
           }
@@ -272,6 +277,7 @@ export function ShopSalesPage() {
 
 function SaleDialog({
   open,
+  lastCreated,
   availableKg,
   wac,
   departmentId,
@@ -280,24 +286,35 @@ function SaleDialog({
   onSubmit,
 }: {
   open: boolean;
+  lastCreated?: CreateSaleRequest;
   availableKg?: string;
   wac?: string;
   departmentId?: string;
   loading: boolean;
   onClose: () => void;
-  onSubmit: (body: CreateSaleRequest) => Promise<void>;
+  onSubmit: (body: CreateSaleRequest, saveAndNew?: boolean) => Promise<void>;
 }) {
   const [partySearch, setPartySearch] = useState("");
-  const [customerId, setCustomerId] = useState("");
-  const [quantity, setQuantity] = useState("");
-  const [rate, setRate] = useState("");
-  const [method, setMethod] = useState<"cash" | "bank" | "credit">("cash");
+  const [customerId, setCustomerId] = useState(
+    lastCreated?.customerPartyId ?? "",
+  );
+  const [quantity, setQuantity] = useState(
+    lastCreated?.quantityKg.toString() ?? "",
+  );
+  const [rate, setRate] = useState(lastCreated?.ratePerKg.toString() ?? "");
+  const [method, setMethod] = useState<"cash" | "bank" | "credit">(
+    lastCreated?.paymentMethod ?? "cash",
+  );
   const [accountSelection, setAccountSelection] =
-    useState<PaymentAccountSelection>({});
-  const [amountReceived, setAmountReceived] = useState("");
-  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
-  const [notes, setNotes] = useState("");
-  const [vehicleId, setVehicleId] = useState("");
+    useState<PaymentAccountSelection>(lastCreated ?? {});
+  const [amountReceived, setAmountReceived] = useState(
+    lastCreated?.amountReceived?.toString() ?? "",
+  );
+  const [date, setDate] = useState(
+    lastCreated?.saleDate ?? new Date().toISOString().slice(0, 10),
+  );
+  const [notes, setNotes] = useState(lastCreated?.notes ?? "");
+  const [vehicleId, setVehicleId] = useState(lastCreated?.vehicleId ?? "");
   const [formError, setFormError] = useState("");
   const [showNewCustomer, setShowNewCustomer] = useState(false);
   const [newName, setNewName] = useState("");
@@ -358,7 +375,10 @@ function SaleDialog({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = (
+    e: { preventDefault: () => void },
+    saveAndNew = false,
+  ) => {
     e.preventDefault();
     setFormError("");
     const quantityKg = Number(quantity);
@@ -394,17 +414,20 @@ function SaleDialog({
       setFormError(`Insufficient stock. Available: ${availableKg} kg`);
       return;
     }
-    void onSubmit({
-      customerPartyId: customerId || undefined,
-      vehicleId: vehicleId || undefined,
-      quantityKg,
-      ratePerKg: r,
-      paymentMethod: method,
-      ...accountSelection,
-      amountReceived: enteredAmount,
-      saleDate: date,
-      notes: notes || undefined,
-    });
+    void onSubmit(
+      {
+        customerPartyId: customerId || undefined,
+        vehicleId: vehicleId || undefined,
+        quantityKg,
+        ratePerKg: r,
+        paymentMethod: method,
+        ...accountSelection,
+        amountReceived: enteredAmount,
+        saleDate: date,
+        notes: notes || undefined,
+      },
+      saveAndNew,
+    );
   };
 
   return (
@@ -423,7 +446,7 @@ function SaleDialog({
               : "Loading stock…"}
           </DialogDescription>
         </DialogHeader>
-        <form className="space-y-4" onSubmit={handleSubmit}>
+        <form className="space-y-4" onSubmit={(event) => handleSubmit(event)}>
           {formError && (
             <Alert variant="destructive">
               <AlertDescription>{formError}</AlertDescription>
@@ -612,6 +635,14 @@ function SaleDialog({
             <Button type="button" variant="outline" onClick={handleClose}>
               Cancel
             </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={loading}
+              onClick={(event) => handleSubmit(event, true)}
+            >
+              Save and New
+            </Button>
             <Button type="submit" isLoading={loading}>
               Save
             </Button>
@@ -686,4 +717,7 @@ function ProfitPreview({
     </div>
   );
 }
-import { formatPartyBalance, transactionPartyBalance } from '@/features/parties/party-balance';
+import {
+  formatPartyBalance,
+  transactionPartyBalance,
+} from "@/features/parties/party-balance";

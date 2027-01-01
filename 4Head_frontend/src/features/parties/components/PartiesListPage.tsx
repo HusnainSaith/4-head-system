@@ -46,6 +46,7 @@ const partyTypeLabels: Record<PartyType, string> = {
   [PartyType.INVESTOR]: "Investor",
   [PartyType.PARTNER]: "Partner",
   [PartyType.EMPLOYEE]: "Employee",
+  [PartyType.DEPARTMENT_NET_PROFIT]: "Department net profit",
 };
 
 const partyTypeVariants: Record<
@@ -62,6 +63,7 @@ const partyTypeVariants: Record<
   [PartyType.INVESTOR]: "success",
   [PartyType.PARTNER]: "warning",
   [PartyType.EMPLOYEE]: "outline",
+  [PartyType.DEPARTMENT_NET_PROFIT]: "outline",
 };
 
 export function PartiesListPage() {
@@ -190,7 +192,8 @@ export function PartiesListPage() {
         header: "Actions",
         align: "right",
         cell: (party) =>
-          party.partyType === PartyType.INTERNAL_DEPARTMENT ? null : (
+          party.partyType === PartyType.INTERNAL_DEPARTMENT ||
+          party.partyType === PartyType.DEPARTMENT_NET_PROFIT ? null : (
             <Button
               type="button"
               variant="ghost"
@@ -277,7 +280,7 @@ export function PartiesListPage() {
                 <SelectItem key={type} value={type}>
                   {partyTypeLabels[type]}
                 </SelectItem>
-              ))}
+                ))}
             </SelectContent>
           </Select>
         </div>

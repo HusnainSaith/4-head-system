@@ -1,6 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { DepartmentCode } from "@/types/enums";
+import { PartyType } from "@/features/parties/types";
 
 const mockRecordPayment = vi.fn();
 const mockGetBalances = vi.fn();
@@ -49,6 +50,14 @@ const balances = {
         partyType: "buyer",
         balance: "0.00",
       },
+      {
+        partyId: "44444444-4444-4444-8444-444444444444",
+        partyName: "Supply Net Profit",
+        partyType: PartyType.DEPARTMENT_NET_PROFIT,
+        balance: "-260400.00",
+        netProfit: "-260488.00",
+        settlementAdjustment: "88.00",
+      },
     ],
   },
 };
@@ -82,6 +91,12 @@ describe("DepartmentBalancesPanel", () => {
     expect(screen.getByText("Total receivable")).toBeInTheDocument();
     expect(screen.getByText(/\+.*600/)).toBeInTheDocument();
     expect(screen.getByText(/-.*350/)).toBeInTheDocument();
+    expect(screen.getByText("Net Profit account")).toBeInTheDocument();
+    expect(screen.getByText(/P&L.*260,488.*Settlements.*88/)).toBeInTheDocument();
+    expect(screen.getByText(/-.*260,400/)).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: /view net profit account statement/i }),
+    ).toHaveAttribute("href", "/parties/44444444-4444-4444-8444-444444444444");
   });
 
   it("records a payment against a party in this department", async () => {
@@ -135,6 +150,18 @@ describe("DepartmentBalancesPanel", () => {
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("option", { name: /test supplier/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps the system Net Profit account out of cash payment selectors", async () => {
+    const user = userEvent.setup();
+    render(<DepartmentBalancesPanel departmentCode={DepartmentCode.SUPPLY} />);
+
+    await user.click(screen.getByRole("button", { name: /record payment/i }));
+    await user.click(screen.getAllByRole("combobox")[0]);
+
+    expect(
+      screen.queryByRole("option", { name: /supply net profit/i }),
     ).not.toBeInTheDocument();
   });
 

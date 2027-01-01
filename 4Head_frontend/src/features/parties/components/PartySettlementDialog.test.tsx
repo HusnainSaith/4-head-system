@@ -13,6 +13,12 @@ vi.mock("@/features/parties/partiesApi", () => ({
       success: true,
       data: {
         items: [
+          {
+            id: "net-profit-1",
+            name: "Brokerage Net Profit",
+            partyType: "department_net_profit",
+            currentBalance: "2500.00",
+          },
           { id: "payable-1", name: "Farm", currentBalance: "500.00" },
           { id: "receivable-1", name: "Buyer", currentBalance: "-300.00" },
           {
@@ -125,6 +131,64 @@ describe("PartySettlementDialog", () => {
           receivablePartyId: "receivable-1",
           departmentId: "department-1",
           settlementAmount: 250,
+        }),
+      ),
+    );
+  });
+
+  it("moves money out of the net profit account when it is selected first", async () => {
+    const user = userEvent.setup();
+    render(
+      <PartySettlementDialog
+        open
+        onOpenChange={vi.fn()}
+        departmentCode="BROKERAGE"
+      />,
+    );
+    const selects = screen.getAllByRole("combobox");
+    await user.click(selects[0]);
+    await user.click(
+      await screen.findByRole("option", { name: /Net Profit account/ }),
+    );
+    await user.click(selects[1]);
+    await user.click(await screen.findByRole("option", { name: /Buyer/ }));
+    await user.type(screen.getByRole("spinbutton", { name: /amount/i }), "125");
+    await user.click(screen.getByRole("button", { name: /create settlement/i }));
+    await waitFor(() =>
+      expect(mockCreateSettlement).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payablePartyId: "net-profit-1",
+          receivablePartyId: "receivable-1",
+          settlementAmount: 125,
+        }),
+      ),
+    );
+  });
+
+  it("adds money to the net profit account when it is selected second", async () => {
+    const user = userEvent.setup();
+    render(
+      <PartySettlementDialog
+        open
+        onOpenChange={vi.fn()}
+        departmentCode="BROKERAGE"
+      />,
+    );
+    const selects = screen.getAllByRole("combobox");
+    await user.click(selects[0]);
+    await user.click(await screen.findByRole("option", { name: /Farm/ }));
+    await user.click(selects[1]);
+    await user.click(
+      await screen.findByRole("option", { name: /Net Profit account/ }),
+    );
+    await user.type(screen.getByRole("spinbutton", { name: /amount/i }), "75");
+    await user.click(screen.getByRole("button", { name: /create settlement/i }));
+    await waitFor(() =>
+      expect(mockCreateSettlement).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payablePartyId: "payable-1",
+          receivablePartyId: "net-profit-1",
+          settlementAmount: 75,
         }),
       ),
     );

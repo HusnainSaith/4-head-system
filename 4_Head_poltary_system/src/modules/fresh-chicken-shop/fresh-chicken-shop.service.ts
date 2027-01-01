@@ -768,12 +768,18 @@ export class FreshChickenShopService implements OnModuleInit {
       ],
     );
 
+    const accountNetProfit =
+      await this.ledgerService.getDepartmentNetProfitAccountBalance(
+        this.shopDeptId,
+        from,
+        to,
+      );
     return {
       revenue,
       cogs,
       operatingExpenses,
       payrollExpenses,
-      netProfit,
+      netProfit: accountNetProfit ?? netProfit,
       purchaseQuantityKg,
       saleQuantityKg,
       shrinkageKg,

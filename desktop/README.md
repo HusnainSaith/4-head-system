@@ -1,5 +1,14 @@
 # 4Head desktop release
 
+Version 1.0.37 includes the current local department Net Profit account
+statement and report features. Before installing it, the stopped desktop
+database was backed up and restored in an isolated directory for validation.
+The only database additions were the department Net Profit enum/index, four
+system account parties, four department links, and their two migration-history
+rows. All 99,258 pre-existing records across 84 tables were verified unchanged;
+no unrelated migrations or seed routines ran. The verification result is in
+`qa-artifacts/desktop-1.0.37-installed-verification.json`.
+
 Version 1.0.33 adds owner/admin Update and Delete actions to Investor Accounts statements.
 Updates and deletions reverse accounting effects atomically and preserve audit history.
 This installation changes application files only, with no database migrations, seeds,

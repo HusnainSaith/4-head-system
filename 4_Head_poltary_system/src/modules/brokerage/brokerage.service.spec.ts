@@ -10,6 +10,7 @@ describe('BrokerageService profit and loss date filter', () => {
     };
     const ledgerService = {
       sumByAccount: jest.fn().mockResolvedValue('0.00'),
+      getDepartmentNetProfitAccountBalance: jest.fn().mockResolvedValue(undefined),
     };
     const expensesService = {
       sumTotal: jest.fn().mockResolvedValue('800.00'),
